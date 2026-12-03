@@ -2,7 +2,7 @@
 
 > 版本：v1.1（已通过子智能体审核并修订）  日期：2026-07-26
 > 状态：**APPROVED_WITH_MINOR_ISSUES — 进入实施**
-> 审核记录见 `docs/REVIEW.md`
+> 审核记录见 `docs/archive/v2-pre-refactor/REVIEW.md`
 
 > ---
 > ## ⚠️ 历史文档声明

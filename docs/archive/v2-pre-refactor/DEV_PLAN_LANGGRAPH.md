@@ -2,7 +2,7 @@
 
 > 状态：**待施工**（2026-10-09 定稿；2026-10-15 按新拍板口径修订为「本仓库分支重构」）
 > 产物形态：本仓库（duet）的 `langgraph` 长期施工分支；施工完成后合并回 master，TS 版（`server/`）删除。
-> 施工日志：本仓库分支上的 `docs/DEV_LOG_LANGGRAPH.md`（每阶段门禁时追加）。
+> 施工日志：本仓库分支上的 `docs/archive/v2-pre-refactor/DEV_LOG_LANGGRAPH.md`（每阶段门禁时追加）。
 
 ---
 
@@ -26,7 +26,7 @@
 - 原 §7「sessions 不迁移」的后果描述从「两仓库各看各的」改为「升级后旧会话不可恢复」，需写入 README 升级说明（见 §7）；
 - 原 §10「pacing 不做」与 §11 R1/R2 的「降级」口径统一改为「调研项」：施工时先探针实测，做得到就做，做不到在 README 差异清单显式标注（见 §10、§11）；
 - 新增阶段 S6「清理 TS 版」（见 §8）；
-- 施工日志从新仓库 `docs/DEV_LOG.md` 改为本仓库分支 `docs/DEV_LOG_LANGGRAPH.md`。
+- 施工日志从新仓库 `docs/DEV_LOG.md` 改为本仓库分支 `docs/archive/v2-pre-refactor/DEV_LOG_LANGGRAPH.md`。
 
 ---
 
@@ -259,7 +259,7 @@ flowchart LR
 
 ## 8. 阶段划分与门禁
 
-每阶段门禁：**pytest 全绿 + ruff 干净 + 该阶段验收项通过 + 本仓库分支 `docs/DEV_LOG_LANGGRAPH.md` 追加施工日志（日期 / 阶段 / commit hash / 验收结论 / 偏差记录）**。门禁不过不开下一阶段。
+每阶段门禁：**pytest 全绿 + ruff 干净 + 该阶段验收项通过 + 本仓库分支 `docs/archive/v2-pre-refactor/DEV_LOG_LANGGRAPH.md` 追加施工日志（日期 / 阶段 / commit hash / 验收结论 / 偏差记录）**。门禁不过不开下一阶段。
 
 | 阶段 | 内容 | 验收 | 预估 |
 |---|---|---|---|
@@ -317,6 +317,6 @@ flowchart LR
 
 ## 12. 文档同步计划
 
-- 本仓库分支 `docs/DEV_LOG_LANGGRAPH.md`：每阶段门禁时追加（日期 / 阶段 / commit hash / 验收结论 / 偏差记录）；偏差当场记录，不允许沉默改方案；推翻本计划某决策时必须在提交信息与日志中写明理由。
+- 本仓库分支 `docs/archive/v2-pre-refactor/DEV_LOG_LANGGRAPH.md`：每阶段门禁时追加（日期 / 阶段 / commit hash / 验收结论 / 偏差记录）；偏差当场记录，不允许沉默改方案；推翻本计划某决策时必须在提交信息与日志中写明理由。
 - 本文档：头部状态流转（待施工 → 施工中 → 已交付），阶段表格随完成勾选；决策变更追加进顶部「修订记录」节。
 - 结项时（S6）：README 定稿为 Python 版主文档，含 graph 结构图、与 TS 版机制对照表（§6 更新版）、差异清单、升级说明。

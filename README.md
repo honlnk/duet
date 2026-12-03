@@ -7,7 +7,7 @@
 
 ![status](https://img.shields.io/badge/status-v2.0%20ready-green) ![characters](https://img.shields.io/badge/characters-2~10-orange) ![provider](https://img.shields.io/badge/provider-OpenAI%20%7C%20Anthropic%20%7C%20Gemini-blue) ![backend](https://img.shields.io/badge/backend-Python%20%2B%20FastAPI%20%2B%20LangGraph-3776ab) ![css](https://img.shields.io/badge/Tailwind-v4-38bdf8)
 
-> **v2.0**：后端由 TypeScript 重写为 **Python 3.12 + FastAPI + LangGraph**（`server/`）。功能与契约对齐 TS 版，另新增 `scheduling: "llm"` 模型选人调度；**历史会话不迁移**（详见下文「v1 → v2 升级说明」）。重构计划见 [docs/DEV_PLAN_LANGGRAPH.md](docs/DEV_PLAN_LANGGRAPH.md)，施工日志见 [docs/DEV_LOG_LANGGRAPH.md](docs/DEV_LOG_LANGGRAPH.md)。
+> **v2.0**：后端由 TypeScript 重写为 **Python 3.12 + FastAPI + LangGraph**（`server/`）。功能与契约对齐 TS 版，另新增 `scheduling: "llm"` 模型选人调度；**历史会话不迁移**（详见下文「v1 → v2 升级说明」）。此前各版本的设计与施工资料已集中归档，见 [文档索引](docs/README.md)。
 
 ## ✨ 功能特性
 
@@ -221,7 +221,7 @@ flowchart TB
 
 ```
 duet/
-├── docs/                  # 文档（开发计划、施工日志、调研笔记）
+├── docs/                  # 文档索引与历史资料归档
 ├── server/             # 后端（Python + FastAPI + LangGraph）
 │   └── src/duet_langgraph/
 │       ├── agent/         # Agent Loop：工具表 / 执行 / 循环 / 会话态 / 提示词
@@ -259,12 +259,8 @@ duet/
 ## 📚 文档
 
 - [门户页](https://duet.honlnk.com/) — 项目介绍与快速开始（`site/`，由 GitHub Actions 自动发布）
-- [LangGraph 重构计划](docs/DEV_PLAN_LANGGRAPH.md) — 本次 TS → Python 重构的计划与验收标准
-- [LangGraph 施工日志](docs/DEV_LOG_LANGGRAPH.md) — 各阶段产出与偏差记录
-- [开发计划](docs/DEVELOPMENT_PLAN.md) — 初始设计文档（v1，部分已演进，见文首声明）
-- [Agent Loop 开发计划](docs/DEV_PLAN_AGENT_LOOP.md) — 双 Loop 架构改造：资产库服务端化 + 导演助手 Agent Loop
-- [调研笔记](docs/RESEARCH_NOTES.md) — DeepSeek API 实测数据
-- [审核记录](docs/REVIEW.md) — 计划审核与修订记录
+- [文档索引](docs/README.md) — 当前使用说明与历史资料入口
+- [v2 重构前文档归档](docs/archive/v2-pre-refactor/README.md) — 旧需求、设计、计划、调研、审核与施工记录；不代表当前实现或后续重构范围
 
 ## 📜 License
 
