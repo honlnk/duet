@@ -103,6 +103,33 @@ def _default_llm():
     )
 
 
+def _llm_from_record(record: dict[str, Any]):
+    """按连接完整记录（providers 原始结构，camelCase）构造调用。"""
+    provider = {
+        "base_url": str(record.get("baseUrl", "")),
+        "api_key": str(record.get("apiKey", "")),
+        "model": str(record.get("model", "")),
+        "thinking_config": record.get("thinkingConfig"),
+    }
+    return lambda messages, temperature, max_tokens, thinking="off": llm_call(
+        provider, messages, temperature, max_tokens, "off"
+    )
+
+
+def _role_connection(session: RoomSession, role_id: str) -> dict[str, Any] | None:
+    """角色自己指定的文字连接（F-24）：阵容里带编号且该连接存在且是文字类。"""
+    member = session.cast.get(role_id) or {}
+    return _role_connection_from_id(str(member.get("connectionId", "") or ""))
+
+
+def _llm_for_role(session: RoomSession, role_id: str):
+    """角色发言/摘要用它自己指定的连接；没指定（或连接已失效）用默认连接。"""
+    record = _role_connection(session, role_id)
+    if record is not None:
+        return _llm_from_record(record)
+    return _default_llm()
+
+
 # ----------------------------- 语音合成（计划 7 / 9.2） -----------------------------
 
 
@@ -498,13 +525,13 @@ class RoomHub:
         rules = parse_rule_package(preset["rulesPackage"])
         engine = GameEngine(rules)
         memory = MemoryStore()
-        _wire_memory(memory, engine)
         game_id = f"game-{uuid.uuid4().hex[:12]}"
         session = RoomSession(game_id, engine, memory)
         session.preset_name = preset["name"]
         session.topic = str(preset.get("topic", ""))
         session.rules_json = json.dumps(preset["rulesPackage"], ensure_ascii=False)
         session.cast = build_cast(rules, preset)
+        _wire_memory(memory, engine, session.cast)
         scene = preset.get("scene") or {}
         background = str(scene.get("backgroundId") or "")
         if background and material_store.get_material(background):
@@ -540,7 +567,6 @@ class RoomHub:
         rules = parse_rule_package(rules_data)
         engine = GameEngine(rules)
         memory = MemoryStore()
-        _wire_memory(memory, engine)
         game_id = f"game-{uuid.uuid4().hex[:12]}"
         session = RoomSession(game_id, engine, memory)
         session.preset_name = preset
@@ -549,6 +575,7 @@ class RoomHub:
             session.topic = topic
         # 自定义规则包：库内角色按 slot 绑定（缺位回落内置角色），临时角色覆盖对应槽位
         session.cast = build_cast(rules, None, temp_characters)
+        _wire_memory(memory, engine, session.cast)
         _attach_hub(self, session)
         self.sessions[game_id] = session
         session.persist()
@@ -569,12 +596,12 @@ class RoomHub:
         snap_dict = json.loads(row["snapshot_json"])
         engine = _engine_from_snapshot(rules, snap_dict)
         memory = MemoryStore()
-        _wire_memory(memory, engine)
         # 从事件流重建记忆（重启后记忆随之重建；压缩摘要另存 role_memories，见下方恢复）
         session = RoomSession(game_id, engine, memory)
         session.preset_name = row["preset"]
         session.rules_json = row["rules_json"]
         session.cast = _restore_cast(snap_dict, rules, row["preset"])
+        _wire_memory(memory, engine, session.cast)
         background = str(snap_dict.get("backgroundId") or "")
         has_background = bool(background and material_store.get_material(background))
         session.background_id = background if has_background else "background-room"
@@ -597,13 +624,33 @@ class RoomHub:
         game_store.set_current(game_id)
 
 
-def _wire_memory(memory: MemoryStore, engine: GameEngine) -> None:
+def _wire_memory(memory: MemoryStore, engine: GameEngine, cast=None) -> None:
     roles = [(r.id, r.name, r.faction) for r in engine.rules.roles]
     memory.set_audience(
         [rid for rid, _n, _f in roles],
         name_of=lambda rid: next((n for i, n, _f in roles if i == rid), rid),
         faction_of=lambda rid: next((f for i, _n, f in roles if i == rid), ""),
     )
+    # F-24：角色自带连接时，压缩阈值取该连接的窗口与压缩比
+    for role_id, member in (cast or {}).items():
+        record = _role_connection_from_id(str(member.get("connectionId", "") or ""))
+        if record is None:
+            continue
+        memory.set_role_window(
+            role_id,
+            int(record.get("contextWindow") or 0),
+            float(record.get("compressionRatio") or 0),
+        )
+
+
+def _role_connection_from_id(conn_id: str) -> dict[str, Any] | None:
+    """按编号取文字类连接完整记录；不存在或非文字类返回 None。"""
+    if not conn_id:
+        return None
+    record = provider_store.get_connection(conn_id)
+    if record is None or (record.get("category") or "text") != "text":
+        return None
+    return record
 
 
 def _restore_memory_summaries(session: RoomSession, saved: dict[str, dict[str, Any]]) -> None:
@@ -776,6 +823,7 @@ def build_brief(session: RoomSession, role_id: str) -> speaker.RoleBrief:
         stage_task=_stage_task(engine),
         allowed_chars=engine.allowed_chars_for(role_id),
         quota_left_sec=engine.quota_left(role_id),
+        public_duty=str(member.get("publicDuty", "")),
         orchestrations=directive_texts_for(session, role_id),
     )
 
@@ -791,9 +839,12 @@ def _stage_task(engine: GameEngine) -> str:
 
 
 async def generate_for_actor(session: RoomSession, role_id: str) -> None:
-    """生成当前 AI 行动者的发言并暂存（截断到允许字数）。"""
+    """生成当前 AI 行动者的发言并暂存（截断到允许字数）。
+
+    发言与压缩摘要都用角色自己指定的文字连接（F-24）；没指定用默认连接。
+    """
     engine = session.engine
-    llm = _default_llm()
+    llm = _llm_for_role(session, role_id)
     await _compress_memory_if_needed(session, role_id, llm)
     brief = build_brief(session, role_id)
     text, usage = await speaker.generate_speech(

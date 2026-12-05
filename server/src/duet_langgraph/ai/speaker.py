@@ -45,12 +45,17 @@ class RoleBrief:
     stage_task: str  # 当前阶段的任务描述
     allowed_chars: int
     quota_left_sec: float
+    public_duty: str = ""  # 公开角色定位（F-24：角色预设可选字段）
     orchestrations: list[str] = field(default_factory=list)  # 占位：阶段 10 编排指示
 
 
 def build_system_prompt(brief: RoleBrief, rules_name: str) -> str:
+    identity = f"（{brief.faction}，职责：{brief.duty or '队员'}"
+    if brief.public_duty:
+        identity += f"，公开人设定位：{brief.public_duty}"
+    identity += "）。"
     parts = [
-        f"你是「{rules_name}」中的{brief.name}（{brief.faction}，职责：{brief.duty or '队员'}）。",
+        f"你是「{rules_name}」中的{brief.name}{identity}",
         f"你的表达风格：{brief.style or '自然、口语化'}。",
         f"本场目标：{brief.topic}",
         f"当前阶段：{brief.stage_name}。本阶段你的任务：{brief.stage_task}",

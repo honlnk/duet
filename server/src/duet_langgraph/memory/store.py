@@ -63,6 +63,8 @@ class MemoryStore:
     ) -> None:
         self.context_window = context_window
         self.compression_ratio = compression_ratio
+        # 按角色的窗口覆盖（F-24）：角色自带连接时取连接的窗口与压缩比
+        self._role_windows: dict[str, tuple[int, float]] = {}
         # 摘要器：(角色名, 待压缩文本) -> 摘要文本；None 时压缩只做丢弃
         self.summarizer = summarizer
         self.protect_recent = protect_recent
@@ -139,9 +141,22 @@ class MemoryStore:
         mem = self.memory_of(role_id)
         return mem.est_input_tokens + mem.pending_chars
 
+    def set_role_window(self, role_id: str, context_window: int, compression_ratio: float) -> None:
+        """登记某角色实际使用连接的窗口与压缩比（F-24：阈值按角色取）。
+
+        没登记的角色沿用构造时的默认值（256K / 0.8）。
+        """
+        if context_window > 0 and 0 < compression_ratio <= 1:
+            self._role_windows[role_id] = (int(context_window), float(compression_ratio))
+
+    def _threshold_for(self, role_id: str) -> float:
+        default = (self.context_window, self.compression_ratio)
+        window, ratio = self._role_windows.get(role_id, default)
+        return window * ratio
+
     def needs_compression(self, role_id: str) -> bool:
-        threshold = self.context_window * self.compression_ratio
-        return self.estimate_tokens(role_id) > threshold
+        # 「达到阈值即压缩」（F-24/F-21：测试口径按预计用量恰好到阈值触发）
+        return self.estimate_tokens(role_id) >= self._threshold_for(role_id)
 
     def compress(self, role_id: str, *, keep_recent: int | None = None) -> bool:
         """压缩单个角色的记忆（只压这一个，可多次执行）。

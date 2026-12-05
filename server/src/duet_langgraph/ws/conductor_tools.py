@@ -342,6 +342,22 @@ class CreateCharacterArgs(WriteArgs):
     name: str = Field(description="角色名")
     style: str = Field(description="性格与说话风格（一到两句）")
     faction: str = Field(default="pro", description="所属阵营：pro / con")
+    publicDuty: str = Field(default="", description="公开角色定位（一句，观众视角的角色简介）")
+    connectionId: str = Field(
+        default="", description="默认文字连接编号（list_services 里 text 类；留空用默认连接）"
+    )
+
+
+def _validate_text_connection(connection_id: str) -> str | None:
+    """文字连接校验：存在且是文字类。返回错误文本或 None。"""
+    if not connection_id:
+        return None
+    record = provider_store.get_connection(connection_id)
+    if record is None:
+        return f"文字连接不存在：{connection_id}"
+    if (record.get("category") or "text") != "text":
+        return f"连接 {connection_id} 不是文字类连接，不能指定为角色模型。"
+    return None
 
 
 class CreateCharacterTool(_Tool):
@@ -353,8 +369,14 @@ class CreateCharacterTool(_Tool):
     def summarize(self, args: CreateCharacterArgs) -> str:
         return f"新建角色「{args.name}」"
 
+    def precheck(self, args: CreateCharacterArgs) -> str | None:
+        return _validate_text_connection(args.connectionId)
+
     async def _run(self, args: CreateCharacterArgs) -> str:
         faction = args.faction if args.faction in ("pro", "con") else "pro"
+        problem = _validate_text_connection(args.connectionId)
+        if problem:
+            return problem
         char_id = f"char-{uuid.uuid4().hex[:8]}"
         # 分配该阵营下一个空闲 slot（pro-1..pro-8）
         used = {c.get("slot") for c in library_store.list_characters()}
@@ -363,7 +385,7 @@ class CreateCharacterTool(_Tool):
             f"{faction}-{len(used) + 1}",
         )
         portrait = "portrait-zheng1" if faction == "pro" else "portrait-fan1"
-        character = {
+        character: dict[str, Any] = {
             "id": char_id,
             "slot": slot,
             "name": args.name,
@@ -374,6 +396,10 @@ class CreateCharacterTool(_Tool):
             },
             "materialId": portrait,
         }
+        if args.publicDuty.strip():
+            character["publicDuty"] = args.publicDuty.strip()
+        if args.connectionId.strip():
+            character["connectionId"] = args.connectionId.strip()
         library_store.save_character(character)
         return f"角色已创建：{slot}「{args.name}」（id {char_id}）。"
 
@@ -995,6 +1021,158 @@ def _snap(session: RoomSession) -> dict[str, Any]:
     return _snapshot_payload(session)
 
 
+# ----------------------------- 角色连接与音色（F-24） -----------------------------
+
+
+class SetRoleModelArgs(WriteArgs):
+    roleId: str = Field(description="对局内角色 id（槽位，见快照的 cast/roles）")
+    connectionId: str = Field(description="文字连接编号（list_services 里 text 类）")
+    writeToPreset: bool = Field(default=False, description="是否同时写回角色预设（总是出确认卡片）")
+
+
+class _SetRoleTool(_Tool):
+    """「设置角色模型/音色」公共骨架（F-24 / RQ-4 / F-19 表）。
+
+    默认只改当前对局阵容（随快照持久化）；写回角色预设时总是出确认卡片。
+    场外没有对局可安放，只局内可用（scope 闸门在 F-19 一节统一接线）。
+    """
+
+    scope = "in_game"
+
+    def _member(self, role_id: str) -> dict[str, Any] | None:
+        return self.ctx.session.cast.get(role_id)
+
+    def needs_confirm(self, args: WriteArgs) -> bool:
+        if bool(getattr(args, "writeToPreset", False)):
+            return True  # 写回角色预设：总是确认（RQ-4）
+        return getattr(args, "basis", "conductor") != "user"
+
+    def _write_back_preset(self, member: dict[str, Any], changes: dict[str, Any]) -> str:
+        char = library_store.get_character(str(member.get("characterId", "")))
+        if char is None:
+            return "该槽位使用的是内置角色（不在角色库），无法写回预设；已只改当前对局。"
+        char.update(changes)
+        library_store.save_character(char)
+        return f"已写回角色预设「{char.get('name')}」。"
+
+    def _after_change(self, role_id: str, *, reset_memory_window: bool = False) -> None:
+        """改完阵容后落盘并广播；reset_memory_window=True 时重设压缩阈值（模型工具用）。"""
+        session = self.ctx.session
+        if reset_memory_window:
+            record = _room_role_connection(session, role_id)
+            if record is not None:
+                session.memory.set_role_window(
+                    role_id,
+                    int(record.get("contextWindow") or 0),
+                    float(record.get("compressionRatio") or 0),
+                )
+        session.persist()
+        import asyncio
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return  # 测试同步调用（无事件循环）时只落盘
+        asyncio.ensure_future(session.broadcast({"type": "game_update", **_snap(session)}))
+
+
+def _room_role_connection(session, role_id: str) -> dict[str, Any] | None:
+    from .room import _role_connection
+
+    return _role_connection(session, role_id)
+
+
+class SetRoleModelTool(_SetRoleTool):
+    name = "set_role_model"
+    description = (
+        "给某个对局内角色指定文字连接（换模型）。默认只改当前对局；"
+        "要求写回角色预设时总是出确认卡片。连接编号必须存在且是文字类。"
+    )
+    is_write = True
+    auth = AUTH_ASK
+    args_schema = SetRoleModelArgs
+
+    def summarize(self, args: SetRoleModelArgs) -> str:
+        suffix = "并写回预设" if args.writeToPreset else ""
+        return f"设置角色 {args.roleId} 的模型为 {args.connectionId}{suffix}"
+
+    def precheck(self, args: SetRoleModelArgs) -> str | None:
+        if self._member(args.roleId) is None:
+            return f"当前对局里没有角色：{args.roleId}"
+        problem = _validate_text_connection(args.connectionId)
+        if problem:
+            return problem
+        return None
+
+    async def _run(self, args: SetRoleModelArgs) -> str:
+        member = self._member(args.roleId)
+        if member is None:
+            return f"当前对局里没有角色：{args.roleId}"
+        problem = _validate_text_connection(args.connectionId)
+        if problem:
+            return problem
+        member["connectionId"] = args.connectionId
+        note = ""
+        if args.writeToPreset:
+            note = self._write_back_preset(member, {"connectionId": args.connectionId})
+        self._after_change(args.roleId, reset_memory_window=True)
+        return f"角色 {args.roleId} 的文字连接已设为 {args.connectionId}（只影响当前对局）。{note}"
+
+
+class SetRoleVoiceArgs(WriteArgs):
+    roleId: str = Field(description="对局内角色 id（槽位，见快照的 cast/roles）")
+    voiceId: str = Field(description="音色 id（list_voices；两代不通用）")
+    generation: str = Field(default="", description="音色代际：3.0 / 2.0；留空取默认合成代际")
+    writeToPreset: bool = Field(default=False, description="是否同时写回角色预设（总是出确认卡片）")
+
+
+class SetRoleVoiceTool(_SetRoleTool):
+    name = "set_role_voice"
+    description = (
+        "给某个对局内角色指定音色。默认只改当前对局；"
+        "要求写回角色预设时总是出确认卡片。音色必须存在于音色目录。"
+    )
+    is_write = True
+    auth = AUTH_ASK
+    args_schema = SetRoleVoiceArgs
+
+    def summarize(self, args: SetRoleVoiceArgs) -> str:
+        suffix = "并写回预设" if args.writeToPreset else ""
+        return f"设置角色 {args.roleId} 的音色为 {args.voiceId}{suffix}"
+
+    def _resolve_generation(self, generation: str) -> str:
+        if generation in ("3.0", "2.0"):
+            return generation
+        record = provider_store.default_connection("tts") if not generation else None
+        if record is not None:
+            return str(record.get("generation", "3.0"))
+        return "3.0"
+
+    def precheck(self, args: SetRoleVoiceArgs) -> str | None:
+        if self._member(args.roleId) is None:
+            return f"当前对局里没有角色：{args.roleId}"
+        if voices_lib.find_voice(args.voiceId) is None:
+            return f"音色不存在：{args.voiceId}（用 list_voices 查询）"
+        return None
+
+    async def _run(self, args: SetRoleVoiceArgs) -> str:
+        member = self._member(args.roleId)
+        if member is None:
+            return f"当前对局里没有角色：{args.roleId}"
+        if voices_lib.find_voice(args.voiceId) is None:
+            return f"音色不存在：{args.voiceId}（用 list_voices 查询）"
+        generation = self._resolve_generation(args.generation)
+        voices = dict(member.get("voices") or {})
+        voices[generation] = args.voiceId
+        member["voices"] = voices
+        note = ""
+        if args.writeToPreset:
+            note = self._write_back_preset(member, {"voices": voices})
+        self._after_change(args.roleId)
+        scope = "只影响当前对局"
+        return f"角色 {args.roleId} 的 {generation} 代音色已设为 {args.voiceId}（{scope}）。{note}"
+
+
 ALL_TOOL_CLASSES: list[type[_Tool]] = [
     ReadGuideTool,
     ListPresetsTool,
@@ -1021,6 +1199,8 @@ ALL_TOOL_CLASSES: list[type[_Tool]] = [
     HostSpeechTool,
     SetDirectiveTool,
     ClearDirectiveTool,
+    SetRoleModelTool,
+    SetRoleVoiceTool,
     GenerateCharacterPortraitTool,
     GenerateBackgroundTool,
 ]
