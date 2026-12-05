@@ -28,7 +28,7 @@ def make_brief(role_id: str, name: str, chars: int = 200) -> RoleBrief:
     return RoleBrief(
         role_id=role_id,
         name=name,
-        faction="pro",
+        faction="正方",
         duty="立论",
         style="沉稳",
         topic="人工智能发展应优先考虑效率还是风险",

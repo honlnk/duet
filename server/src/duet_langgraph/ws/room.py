@@ -896,10 +896,12 @@ def build_brief(session: RoomSession, role_id: str) -> speaker.RoleBrief:
     engine = session.engine
     role = engine.role(role_id)
     member = session.cast.get(role_id) or {}
+    # F-30：提示词里用阵营名称，不用 pro/con 这类内部代号
+    faction = next((f for f in engine.rules.factions if f.id == role.faction), None)
     return speaker.RoleBrief(
         role_id=role_id,
         name=role.name,
-        faction=role.faction,
+        faction=faction.name if faction else role.faction,
         duty=role.duty,
         style=str(member.get("style", "")),
         topic=session.topic,

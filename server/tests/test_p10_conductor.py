@@ -28,7 +28,7 @@ from duet_langgraph.store import providers as provider_store
 from duet_langgraph.ws import conductor_tools
 from duet_langgraph.ws import room as room_mod
 
-SECRET = "sk-super-secret-should-never-leak"
+SECRET = "假密钥占位-绝不入库"
 
 
 @pytest.fixture()
