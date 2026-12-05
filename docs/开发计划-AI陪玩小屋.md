@@ -919,7 +919,7 @@ flowchart TD
 
 | 阶段 | 状态 |
 |---|---|
-| 阶段 0 清场 | 待开始（按用户要求本轮跳过，见阶段 1 施工日志） |
+| 阶段 0 清场 | 已完成（阶段 1 成果全部保留，见施工日志） |
 | 阶段 1 服务连接分类与设置页 | 已完成（四类真实密钥真测全部通过，见施工日志） |
 | 阶段 2 字节服务客户端与素材存储 | 待开始 |
 | 阶段 3 规则引擎内核 | 待开始 |
@@ -941,6 +941,7 @@ flowchart TD
 | 2026-12-05 | 阶段 1 补充：真实密钥联调 | 见「真密钥联调补充记录」；提交 47ce770。用户填入 Ark Key 导致语音 401，修复非 ASCII 凭证报错并补表单来源提示 | 凭证校验与提示文案已验证 | 见同名小节 |
 | 2026-12-05 | 阶段 1 补充：生图模型 ID 修正与四类真测 | 见「四类真调用实测」；提交 69b962d。Seedream 默认模型 ID 改为带日期后缀的完整 ID，方舟错误码转中文，四类真实密钥逐一测试 | 文字/语音合成/语音识别/生图四类真调用全部成功 | 生图模型 ID 原先写错，已修正 |
 | 2026-12-05 | 阶段 1 补充：旧 Provider 面板下线 | 见「旧 Provider 面板下线记录」；提交 10b6d6f。删除「API 配置（旧）」tab 与 `ProviderPanel.vue`，把拉模型列表、自动查价、币种换算并入服务设置面板 | 设置页剩 6 个 tab；三项搬迁能力浏览器实测可用；类型检查与构建通过 | 迁走而非直接丢弃三项能力；旧面板的密钥二次确认未保留 |
+| 2026-12-05 | 阶段 0 清场 | 见「阶段 0 施工记录」；提交 facf0c0。v2 产品功能前后端归零；本地旧数据删除（服务连接文件哈希前后一致）；四个空壳路由建立；循环骨架工具无关化 | 五条验收全部满足；后端 31 项测试、ruff 干净；前端构建通过；四路由浏览器实测截图在 `/tmp/duet-work/shots/阶段0-*.png` | 见「阶段 0 偏差」 |
 
 ### 阶段 1 施工记录（2026-12-05）
 
@@ -1036,6 +1037,35 @@ flowchart TD
 3. 未动的部分：后端 `/api/providers` 路由族与 `stores/provider.ts` 全部保留——对话主流程、`AgentWidget`、`AdvancedSettings` 仍依赖它们。本次只下线界面入口，不动数据层。
 4. 验收：浏览器实测设置页只剩 6 个 tab；「获取列表」拉到 2 个模型并显示「已获取 2 个模型」；点选 `deepseek-v4-pro` 后价格自动填为 USD 0.1307 / 4.4；币种从 CNY 切 USD，3 与 6 换算为 0.4491 与 0.8981。`pnpm type-check` 与 `pnpm build` 通过。
 5. 偏差：旧面板的「API Key 二次确认」输入框随面板一起消失，服务设置面板只有单次密钥输入（编辑态留空表示不修改）。属可接受简化，如需要可后续补回。
+
+### 阶段 0 施工记录（2026-12-05）
+
+**做了什么**
+
+1. 本地旧数据删除（第十章迁移条款）：删除 `agent-chats.json`、`checkpoints.db{,-shm,-wal}`、`duet.db{,-shm,-wal}`、`library.json`、空的 `sessions/` 目录。数据目录只剩 `providers.json` 与 `.gitkeep`；`providers.json` 清场前后 SHA-256 均为 `6aa5c759…91f858a3`（逐字节一致）。
+2. 后端删除（14.1）：`graph/`（会话流程图）、`ws/`（会话通道与运行时）、`memory/`（记忆与摘要）、`agent/tools.py`、`agent/prompt.py`、`agent/messages.py`、`ai/prompts.py`、`store/session_store.py`、`store/library.py`、`store/agent_chats.py`、`store/prompt_history.py`、`routes/sessions.py`、`routes/library.py`、`routes/agent.py`。`schemas.py` 收缩为服务连接相关（Provider 族、NormalizedUsage、公共工具）。
+3. 智能体循环骨架保留并工具无关化：`agent/query.py` 不再 import 固定工具表，改为 `AgentRuntime.tools / tool_schemas` 由调用方注入；不传工具时退化为纯对话循环。这是「同一循环骨架，工具表更换」（14.3）的衔接改造，行为与原循环一致。
+4. 主程序重装为最小集合（`main.py`）：健康检查、providers、service_connections、pricing、exchange 五个路由 + 静态托管；lifespan 只保留 `validate_providers()`。`config.py` 删除轮数/时长熔断项；`routes/health.py` 删除 `/api/config/limits`。
+5. 前端删除（14.2）：视图（HomeView、SessionView）、19 个 v2 组件、8 个 store、4 个 service、useDurationTracker；关系画布及其依赖 `@vue-flow/core` 移除（`main.ts` 的两行样式 import 一并删）。保留：ServiceConnectionsPanel（解除对 provider store 的依赖）、connections store、useWebSocket（改为协议无关泛型，v2 的 start 缓冲逻辑随会话协议删除）、useBreakpoint、useAdaptiveStep（NumberStepper 的传递依赖，见偏差 2）、全局样式、AppLogo、路由与构建配置、角色配色与汇率工具、`types/api.ts` 与 `api.ts` 收缩后的契约层。
+6. 四个路由建立（T-11）：`/` 小屋（RoomView 空壳）、`/games` 对局列表、`/games/:id` 对局详情、`/settings` 服务设置（挂接阶段 1 面板）；`App.vue` 改为顶部品牌 + 导航 + router-view 的最小布局；页面标题改为「AI 陪玩小屋」。
+7. 环境变量：`.env.example` 与 `.env` 去掉 `ABSOLUTE_MAX_ROUNDS` / `ABSOLUTE_MAX_DURATION_SEC`，保留 PORT、DATA_DIR、REQUEST_TIMEOUT_MS；`docker-compose.yml` 同步移除两个熔断变量。
+8. 测试收缩：删除 test_s1_rest / test_s2_ws / test_s3_agent / test_s4_summary；保留并修正 test_health（health 契约去掉 limits，新增「/api/config/limits 已移除」反向用例）、test_s0_config、test_s1_pricing_exchange、test_s5_static、test_s6_service_connections（阶段 1 的 19 项原样保留）。
+
+**验收结论**
+
+1. 后端 pytest 31 项全绿（清场前 66 项，删 35 项 v2 测试），ruff 无告警。
+2. 前端 `pnpm build`（类型检查 + 构建）通过；产物 index js 从 382KB 降至 99KB。
+3. 全仓检索（server/src、server/tests、web/src、packaging、docker-compose.yml）无任何已删模块引用残留。
+4. 服务可启动：临时数据目录（`/tmp/duet-s0-data`）+ 生产模式，健康检查正常；服务连接新建/列表（密钥打码）/设默认/更新/测试（假地址返回可读失败原因）/删除（默认连接被拒、非默认成功）逐项冒烟通过；四个路由浏览器实测全部渲染，服务设置路由里阶段 1 的四类 tab 与连接列表完好。截图存 `/tmp/duet-work/shots/阶段0-*.png`。
+5. 数据目录只剩 `providers.json` 与 `.gitkeep`；`providers.json` 哈希与清场前一致。
+
+**偏差**
+
+1. 「服务设置」从 SettingsModal 的 tab 迁为独立路由 `/settings`（T-11 本就要求服务设置是四个路由之一）：面板本体、store、接口封装原样保留且实测可用；SettingsModal 外壳连同其余 v2 tab（角色模板、话题模板、历史预设、关系图）一并删除。上一行「旧 Provider 面板下线记录」里「设置页剩 6 个 tab」的状态随即被本阶段替代为「服务设置独立成页」。
+2. `composables/useAdaptiveStep.ts` 原不在 14.2 保留清单里，首次删除后构建失败——保留项 NumberStepper（服务设置面板的价格输入）引用它。作为保留项的传递依赖恢复。
+3. `routes/providers.py` 整体保留：其「拉取上游模型列表」两个端点被服务设置面板在用；其余 CRUD 端点暂无前端调用方，留到阶段 9 指挥家工具表落地时一并裁剪。
+4. `useWebSocket` 重写为协议无关泛型连接管理：v2 的 start 消息缓冲逻辑属于会话协议，随清场删除；房间通道协议在阶段 5 定义时会按需调整。
+5. langgraph / langchain 系列依赖保留（循环骨架与模型构造仍在用，T-1 指挥家沿用该循环）；`pyproject.toml` 本阶段不动。
 
 ## 附录 A 字节服务接口事实
 
