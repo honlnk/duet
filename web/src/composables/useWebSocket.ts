@@ -1,35 +1,28 @@
 /**
- * useWebSocket —— 会话 WebSocket 连接 composable
+ * useWebSocket —— 通用 WebSocket 连接 composable
  *
- * 改进点（相对旧版 api.js connectWS）：
- * - 在 onOpen 回调中发送 start（旧版用 setTimeout(300) 等待 open，存在竞态）。
- * - 自动重连（1.5s），用户主动 close 时不重连。
- * - send 时若 socket 未 OPEN，按需缓冲 start 消息。
+ * v3 清场后收敛为协议无关的连接管理：自动重连（1.5s）、用户主动 close 不重连。
+ * 房间通道的具体消息协议在阶段 5 定义；通过泛型约束出入参类型。
  */
 import { ref } from 'vue'
-import { buildWsUrl } from '@/services/api'
-import type { ClientMessage, ServerEvent } from '@/types/api'
 
-export interface WsHandlers {
-  onEvent: (msg: ServerEvent) => void
+export interface WsHandlers<In, Out> {
+  onEvent: (msg: In) => void
   onClose?: () => void
 }
 
-export function useWebSocket() {
+export function useWebSocket<In = { type: string }, Out = { type: string }>() {
   const connected = ref(false)
   let ws: WebSocket | null = null
   let closedByUser = false
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let url = ''
-  let handlers: WsHandlers | null = null
-  // start 在连接建立前缓冲（修复竞态）
-  let pendingStart: ClientMessage | null = null
+  let handlers: WsHandlers<In, Out> | null = null
 
-  function open(sessionId: string, h: WsHandlers) {
-    url = buildWsUrl(sessionId)
+  function open(target: string, h: WsHandlers<In, Out>) {
+    url = target
     handlers = h
     closedByUser = false
-    pendingStart = null
     doOpen()
   }
 
@@ -39,16 +32,11 @@ export function useWebSocket() {
 
     ws.onopen = () => {
       connected.value = true
-      // 连接建立后发送缓冲的 start（修复旧版 setTimeout 竞态）
-      if (pendingStart) {
-        doSend(pendingStart)
-        pendingStart = null
-      }
     }
 
     ws.onmessage = (ev) => {
       try {
-        const msg = JSON.parse(ev.data) as ServerEvent
+        const msg = JSON.parse(ev.data as string) as In
         handlers?.onEvent(msg)
       } catch {
         /* 忽略解析错误 */
@@ -70,23 +58,10 @@ export function useWebSocket() {
     }
   }
 
-  /** 实际发送（不处理缓冲逻辑） */
-  function doSend(msg: ClientMessage) {
+  function send(msg: Out) {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(msg))
     }
-  }
-
-  function send(msg: ClientMessage) {
-    if (msg.type === 'start') {
-      // 标记需要发送 start；若已 open 立即发，否则缓冲到 onopen
-      pendingStart = msg
-    }
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      doSend(msg)
-      if (msg.type === 'start') pendingStart = null
-    }
-    // 未 OPEN 时 start 已缓冲；stop/ping 在未连接时丢弃
   }
 
   function close() {

@@ -6,7 +6,7 @@
  * 每类可增删改、设默认、测试连通性；语音合成分类下可浏览内置音色并试听。
  *
  * 文字模型额外支持：从上游拉取模型列表、按模型查价自动填入、切换币种按汇率换算。
- * 本面板读写同一份服务连接文件，文字模型的改动会同步刷新 Provider Store。
+ * 本面板读写同一份服务连接文件。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 import {
@@ -20,7 +20,6 @@ import {
 } from '@/services/api'
 import { getRates, convertCurrency } from '@/utils/exchange'
 import { useConnectionsStore } from '@/stores/connections'
-import { useProviderStore } from '@/stores/provider'
 import NumberStepper from './NumberStepper.vue'
 import type {
   ApiProtocol,
@@ -35,7 +34,6 @@ import type {
 } from '@/types/api'
 
 const connectionsStore = useConnectionsStore()
-const providerStore = useProviderStore()
 
 /* ----------------------------- 分类 ----------------------------- */
 
@@ -426,7 +424,6 @@ async function save() {
     } else if (editing.value) {
       await connectionsStore.update(editing.value, payload)
     }
-    if (activeCategory.value === 'text') await providerStore.load()
     editing.value = null
     syncVoiceGeneration()
   } catch (e) {
@@ -440,7 +437,6 @@ async function remove(item: ServiceConnectionItem) {
   if (!confirm(`确定删除「${item.name}」？`)) return
   try {
     await connectionsStore.remove(item.id)
-    if (activeCategory.value === 'text') await providerStore.load()
   } catch (e) {
     formError.value = (e as Error).message
   }
@@ -449,7 +445,6 @@ async function remove(item: ServiceConnectionItem) {
 async function setDefault(item: ServiceConnectionItem) {
   try {
     await connectionsStore.setDefault(item.id)
-    if (activeCategory.value === 'text') await providerStore.load()
   } catch (e) {
     formError.value = (e as Error).message
   }

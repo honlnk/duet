@@ -20,8 +20,6 @@ services:
       # 可选：覆盖默认配置（见 .env.example）
       PORT: "23892"
       DATA_DIR: /data
-      ABSOLUTE_MAX_ROUNDS: ${ABSOLUTE_MAX_ROUNDS:-200}
-      ABSOLUTE_MAX_DURATION_SEC: ${ABSOLUTE_MAX_DURATION_SEC:-7200}
       REQUEST_TIMEOUT_MS: ${REQUEST_TIMEOUT_MS:-30000}
     volumes:
       # 会话数据与 providers.json 持久化（容器删除后仍在）

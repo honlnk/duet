@@ -1,8 +1,7 @@
-"""运行配置：与 TS 版 config.ts 对齐（D4/D5）。
+"""运行配置。
 
 - 端口默认 23892（PORT env 可覆盖）
 - DATA_DIR 显式环境变量最优先；源码跑用仓库 data/，装好的包（uvx/pip）用 ~/.duet
-- 全局硬熔断：200 轮 / 7200 秒（env 可覆盖）
 - 静态目录：DUET_STATIC_DIR 显式优先，默认包内 public/（S5）
 """
 
@@ -14,8 +13,6 @@ from pathlib import Path
 
 DEFAULT_PORT = 23892
 DEFAULT_REQUEST_TIMEOUT_MS = 30_000
-DEFAULT_ABSOLUTE_MAX_ROUNDS = 200
-DEFAULT_ABSOLUTE_MAX_DURATION_SEC = 7_200
 
 
 def _to_int(value: str | None, default: int) -> int:
@@ -40,7 +37,7 @@ def _static_dir() -> Path:
 
 
 def _source_repo_root() -> Path | None:
-    # TS 版以「跑的是 dist 产物还是 src 源码」区分安装/开发；Python 对应判定：
+    # 以「跑的是 dist 产物还是 src 源码」区分安装/开发；Python 对应判定：
     # 包文件若位于 site-packages 之下即已安装（uvx/pip/Docker venv），否则向上找仓库根
     #（含 pnpm-workspace.yaml 的目录，兼容无 .git 的 zip 解包场景）。
     p = Path(__file__).resolve()
@@ -53,7 +50,7 @@ def _source_repo_root() -> Path | None:
 
 
 def _data_root() -> Path:
-    # 对齐 TS config.ts：DATA_DIR 显式最优先；源码开发 → 仓库 data/；
+    # DATA_DIR 显式最优先；源码开发 → 仓库 data/；
     # 安装形态（uvx duet-langgraph / pip / Docker）→ ~/.duet（避免 npx/uvx 缓存目录被清丢数据）
     env_dir = os.environ.get("DATA_DIR")
     if env_dir:
@@ -73,30 +70,12 @@ class AppConfig:
             os.environ.get("REQUEST_TIMEOUT_MS"), DEFAULT_REQUEST_TIMEOUT_MS
         )
     )
-    absolute_max_rounds: int = field(
-        default_factory=lambda: _to_int(
-            os.environ.get("ABSOLUTE_MAX_ROUNDS"), DEFAULT_ABSOLUTE_MAX_ROUNDS
-        )
-    )
-    absolute_max_duration_sec: int = field(
-        default_factory=lambda: _to_int(
-            os.environ.get("ABSOLUTE_MAX_DURATION_SEC"), DEFAULT_ABSOLUTE_MAX_DURATION_SEC
-        )
-    )
     data_root: Path = field(default_factory=_data_root)
     static_dir: Path = field(default_factory=_static_dir)
 
     @property
-    def sessions_dir(self) -> Path:
-        return self.data_root / "sessions"
-
-    @property
     def providers_file(self) -> Path:
         return self.data_root / "providers.json"
-
-    @property
-    def library_file(self) -> Path:
-        return self.data_root / "library.json"
 
     def validate(self) -> AppConfig:
         if not (0 <= self.port <= 65535):

@@ -2,6 +2,8 @@
 
 - 开发：uvicorn duet_langgraph.main:app --port 23892（前端走 vite dev server）
 - 生产：duet-langgraph（控制台入口，DUET_ENV 默认 production，托管 web 构建产物）
+
+v3 清场后最小集合：健康检查、服务连接（含价格汇率）、静态托管。
 """
 
 from __future__ import annotations
@@ -18,43 +20,31 @@ from starlette.exceptions import HTTPException
 
 from . import __version__
 from .config import get_config, reset_config
-from .graph.chat_graph import close_checkpointer, get_checkpointer
 from .routes import (
-    agent,
     exchange,
     health,
-    library,
     pricing,
     providers,
     service_connections,
-    sessions,
 )
 from .store import providers as provider_store
-from .store import session_store
-from .ws import chat_ws
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # 启动恢复：running 会话 → stopped（reason=crashed），避免僵尸会话
-    session_store.recover_sessions()
     provider_store.validate_providers()
-    await get_checkpointer()
     yield
-    # 退出冲刷：仍在 running 的会话落盘为 stopped（reason=shutdown），与 TS 优雅退出一致
-    session_store.recover_sessions(reason="shutdown")
-    await close_checkpointer()
 
 
 class SPAStaticFiles(StaticFiles):
-    """SPA 回退：GET 未命中静态文件时回 index.html（/api、/ws 已被更早注册的路由接管）。
+    """SPA 回退：GET 未命中静态文件时回 index.html（/api 已被更早注册的路由接管）。
 
     Starlette 的 StaticFiles 未命中时抛 HTTPException(404)（由 FastAPI 转 JSON），
     早期版本则返回 404 响应 —— 两种形态都兜住。
     """
 
     async def get_response(self, path: str, scope):
-        # /api、/ws 未命中路由时保持 404，不做 SPA 回退（对齐 TS notFoundHandler）
+        # /api 未命中路由时保持 404，不做 SPA 回退
         spa_ok = scope["method"] == "GET" and not path.startswith(("api/", "ws/"))
 
         try:
@@ -69,7 +59,7 @@ class SPAStaticFiles(StaticFiles):
 
 
 def _register_static(app: FastAPI) -> None:
-    """静态托管：对齐 TS registerStaticOrVite。
+    """静态托管。
 
     - 开发：/ 返回提示 JSON，前端由 vite dev server 提供
     - 生产：托管 static_dir（缺 index.html 时返回构建提示）
@@ -77,7 +67,7 @@ def _register_static(app: FastAPI) -> None:
     cfg = get_config()
     if cfg.env != "production":
         dev_message = {
-            "message": "后端运行于开发模式，仅提供 API/WebSocket。前端请访问 vite dev server。"
+            "message": "后端运行于开发模式，仅提供 API。前端请访问 vite dev server。"
         }
         app.get("/")(lambda: JSONResponse(dev_message))
         return
@@ -90,7 +80,7 @@ def _register_static(app: FastAPI) -> None:
         )
         return
 
-    # 挂在最后：API/WS 路由优先匹配，其余 GET 走静态 + SPA 回退
+    # 挂在最后：API 路由优先匹配，其余 GET 走静态 + SPA 回退
     app.mount("/", SPAStaticFiles(directory=cfg.static_dir), name="static")
 
 
@@ -106,12 +96,8 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(providers.router)
     app.include_router(service_connections.router)
-    app.include_router(sessions.router)
-    app.include_router(library.router)
     app.include_router(pricing.router)
     app.include_router(exchange.router)
-    app.include_router(agent.router)
-    app.include_router(chat_ws.router)
     _register_static(app)
     return app
 

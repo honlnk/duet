@@ -1,4 +1,4 @@
-"""S0 门禁：health / config-limits 契约（字段与 TS 版逐字段对齐）。"""
+"""S0 门禁：health 契约。"""
 
 from __future__ import annotations
 
@@ -31,13 +31,11 @@ def test_health_shape_empty(tmp_path, monkeypatch):
         "env",
         "providerCount",
         "hasDefaultProvider",
-        "limits",
     }
     assert body["status"] == "ok"
     assert isinstance(body["ts"], int)
     assert body["providerCount"] == 0
     assert body["hasDefaultProvider"] is False
-    assert body["limits"] == {"absoluteMaxRounds": 200, "absoluteMaxDurationSec": 7200}
 
 
 def test_health_with_providers(tmp_path, monkeypatch):
@@ -54,13 +52,7 @@ def test_health_with_providers(tmp_path, monkeypatch):
     assert body["hasDefaultProvider"] is True
 
 
-def test_config_limits_shape(tmp_path, monkeypatch):
-    payload = {"providers": [{"id": "prov_1", "protocol": "openai"}], "defaultId": "prov_1"}
-    client = make_client(tmp_path, monkeypatch, payload)
-    body = client.get("/api/config/limits").json()
-    assert set(body.keys()) == {
-        "absoluteMaxRounds",
-        "absoluteMaxDurationSec",
-        "defaultProviderId",
-    }
-    assert body["defaultProviderId"] == "prov_1"
+def test_config_limits_endpoint_removed(tmp_path, monkeypatch):
+    # v3 清场：/api/config/limits 随轮数/时长熔断一起移除
+    client = make_client(tmp_path, monkeypatch)
+    assert client.get("/api/config/limits").status_code == 404

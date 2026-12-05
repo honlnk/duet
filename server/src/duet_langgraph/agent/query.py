@@ -1,12 +1,16 @@
-"""Agent 循环（对齐 TS agent/query.ts + tool-execution.ts）。
+"""Agent 循环骨架（v3 指挥家沿用；原 v2 导演的工具表已随清场删除）。
 
 LangGraph StateGraph 形态：agent_step（LLM 流式调用，检查停止/轮次阀）⇄
-tool_step（顺序执行工具批次回灌），无 checkpointer——会话态由调用方
-（agent/messages.py）持有，每次 ainvoke 传入全量消息，结束后整体写回。
+tool_step（顺序执行工具批次回灌），无 checkpointer——会话态由调用方持有，
+每次 ainvoke 传入全量消息，结束后整体写回。
 
-事件（对齐 TS AgentLoopEvent）经 ContextVar 回调发出：
+事件经 ContextVar 回调发出：
 delta / assistant / tool_call / tool_result / done(completed|turn_limit|aborted)。
 任何工具层失败都不抛出循环，作为 ToolMessage 回灌给模型自纠。
+
+工具表不再写死在本模块：调用方经 AgentRuntime 传入
+（tool_schemas 供 bind_tools，tools 是「名称 → 工具对象」映射，对象需提供
+args_schema / run / summarize / is_write）。不传工具时退化为纯对话循环。
 """
 
 from __future__ import annotations
@@ -16,8 +20,8 @@ import logging
 import operator
 from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import dataclass
-from typing import Annotated, Any, TypedDict
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Annotated, Any, TypedDict
 
 from langchain_core.messages import AnyMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
@@ -26,7 +30,9 @@ from pydantic import BaseModel, ValidationError
 
 from ..ai.models import make_model
 from ..schemas import Provider
-from .tools import AGENT_TOOL_SCHEMAS, AGENT_TOOLS
+
+if TYPE_CHECKING:
+    from langchain_core.tools import BaseTool
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +50,8 @@ class AgentRuntime:
     provider: Provider
     thinking: str | None = None
     abort: asyncio.Event | None = None
+    tools: dict[str, BaseTool] = field(default_factory=dict)
+    tool_schemas: list[dict[str, Any]] = field(default_factory=list)
 
 
 _runtime_ctx: ContextVar[AgentRuntime | None] = ContextVar("duet_agent_runtime", default=None)
@@ -83,9 +91,9 @@ async def agent_step(state: AgentState) -> dict[str, Any]:
         _emit({"type": "done", "reason": "turn_limit"})
         return {"done_reason": "turn_limit"}
 
-    model = make_model(
-        provider=rt.provider, temperature=0.7, max_tokens=1024, thinking=rt.thinking
-    ).bind_tools(AGENT_TOOL_SCHEMAS)
+    model = make_model(provider=rt.provider, temperature=0.7, max_tokens=1024, thinking=rt.thinking)
+    if rt.tool_schemas:
+        model = model.bind_tools(rt.tool_schemas)
 
     chunks: list[Any] = []
     async for chunk in model.astream(state["messages"]):
@@ -123,7 +131,7 @@ async def tool_step(state: AgentState) -> dict[str, Any]:
         name = call.get("name") or ""
         call_id = call.get("id") or ""
         raw_args: dict[str, Any] = call.get("args") or {}
-        tool = AGENT_TOOLS.get(name)
+        tool = rt.tools.get(name)
 
         if rt.abort is not None and rt.abort.is_set():
             new_messages.append(
@@ -132,7 +140,7 @@ async def tool_step(state: AgentState) -> dict[str, Any]:
             continue
 
         if tool is None:
-            text = f"未知工具：{name}。可用工具：{'、'.join(AGENT_TOOLS)}。"
+            text = f"未知工具：{name}。可用工具：{'、'.join(rt.tools)}。"
             _emit(
                 {
                     "type": "tool_call",
@@ -240,10 +248,20 @@ async def run_agent_query(
     thinking: str | None,
     on_event: EventFn,
     abort: asyncio.Event | None,
+    tools: dict[str, BaseTool] | None = None,
+    tool_schemas: list[dict[str, Any]] | None = None,
 ) -> list[AnyMessage]:
     """跑一轮 Agent 循环，返回最终消息列表（调用方写回会话态）。"""
     t_ev = _events_ctx.set(on_event)
-    t_rt = _runtime_ctx.set(AgentRuntime(provider=provider, thinking=thinking, abort=abort))
+    t_rt = _runtime_ctx.set(
+        AgentRuntime(
+            provider=provider,
+            thinking=thinking,
+            abort=abort,
+            tools=tools or {},
+            tool_schemas=tool_schemas or [],
+        )
+    )
     try:
         final = await _get_graph().ainvoke(
             {"messages": messages, "turns": 0, "done_reason": None},

@@ -1,12 +1,8 @@
 /**
- * 路由配置
+ * 路由配置（v3 四个路由：小屋、对局列表、对局详情、服务设置）。
  *
- * 两个视图：
- * - /                 首页（无会话时的空态 + 引导）
- * - /sessions/:id     会话工作区（聊天区，按 :id 加载）
- *
- * 用 createWebHistory：每个会话有独立 URL，刷新 / 前进后退都能恢复。
- * 后端 SPA fallback（server/src/duet_langgraph/main.py）已把非 API/WS 的 GET 回退到 index.html。
+ * 用 createWebHistory：刷新 / 前进后退都能恢复。
+ * 后端 SPA fallback（server/src/duet_langgraph/main.py）已把非 /api 的 GET 回退到 index.html。
  */
 import { createRouter, createWebHistory } from 'vue-router'
 
@@ -15,16 +11,26 @@ const router = createRouter({
   routes: [
     {
       path: '/',
-      name: 'home',
-      component: () => import('@/views/HomeView.vue'),
+      name: 'room',
+      component: () => import('@/views/RoomView.vue'),
     },
     {
-      path: '/sessions/:id',
-      name: 'session',
-      component: () => import('@/views/SessionView.vue'),
+      path: '/games',
+      name: 'game-list',
+      component: () => import('@/views/GameListView.vue'),
+    },
+    {
+      path: '/games/:id',
+      name: 'game-detail',
+      component: () => import('@/views/GameDetailView.vue'),
       props: true,
     },
-    // 兜底：未知路径回到首页
+    {
+      path: '/settings',
+      name: 'settings',
+      component: () => import('@/views/SettingsView.vue'),
+    },
+    // 兜底：未知路径回到小屋
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 })
