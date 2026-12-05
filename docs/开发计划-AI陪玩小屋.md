@@ -940,6 +940,7 @@ flowchart TD
 | 2026-12-05 | 阶段 1 服务连接分类与设置页 | 见下方「阶段 1 施工记录」；提交 314a1a5 | 四条验收点均已在假服务与浏览器实测下满足；真实密钥真测未做 | 见「阶段 1 偏差」 |
 | 2026-12-05 | 阶段 1 补充：真实密钥联调 | 见「真密钥联调补充记录」；提交 47ce770。用户填入 Ark Key 导致语音 401，修复非 ASCII 凭证报错并补表单来源提示 | 凭证校验与提示文案已验证 | 见同名小节 |
 | 2026-12-05 | 阶段 1 补充：生图模型 ID 修正与四类真测 | 见「四类真调用实测」；提交 69b962d。Seedream 默认模型 ID 改为带日期后缀的完整 ID，方舟错误码转中文，四类真实密钥逐一测试 | 文字/语音合成/语音识别/生图四类真调用全部成功 | 生图模型 ID 原先写错，已修正 |
+| 2026-12-05 | 阶段 1 补充：旧 Provider 面板下线 | 见「旧 Provider 面板下线记录」。删除「API 配置（旧）」tab 与 `ProviderPanel.vue`，把拉模型列表、自动查价、币种换算并入服务设置面板 | 设置页剩 6 个 tab；三项搬迁能力浏览器实测可用；类型检查与构建通过 | 迁走而非直接丢弃三项能力；旧面板的密钥二次确认未保留 |
 
 ### 阶段 1 施工记录（2026-12-05）
 
@@ -952,6 +953,7 @@ flowchart TD
 5. 路由：新增 `/api/service-connections` 路由族（列表、新建、更新、删除、设默认、保存后测试、临时凭证测试、试听）与 `/api/voices`、`/api/service-options`。列表接口只返回打码密钥；试听复用合成连接并返回整段音频 base64。
 6. 前端：新增服务连接 store 与服务设置面板（四类 tab、每类增删改、设默认、保存后测试与表单测试、失败原因与耗时展示、语音合成分类下的音色目录与试听）。设置模态新增「服务设置」tab 并设为默认；原 Provider 面板改名「API 配置（旧）」保留可用。前端通用请求层改为优先取后端 `error`/`detail` 字段作为错误文案，避免界面出现原始 JSON 外壳。
 7. 依赖：后端显式加入 `websockets>=14`（语音识别测试用，`uv.lock` 已更新）。
+8. 后续按用户要求移除旧面板（见「旧 Provider 面板下线记录」）：删除「API 配置（旧）」tab 与 `ProviderPanel.vue`，把只存在于旧面板的三项能力（拉取上游模型列表、按模型自动查价、币种切换换算）并入服务设置面板的文字模型表单。
 
 **新增文件**
 
@@ -974,10 +976,10 @@ flowchart TD
 | `server/pyproject.toml`、`server/uv.lock` | 新增 `websockets>=14` |
 | `web/src/types/api.ts` | 四类连接、测试结果、音色相关类型 |
 | `web/src/services/api.ts` | 服务连接、音色、试听接口封装；错误文案提取 |
-| `web/src/components/SettingsModal.vue` | 新增「服务设置」tab（默认）；原 Provider tab 改名「API 配置（旧）」 |
+| `web/src/components/SettingsModal.vue` | 新增「服务设置」tab（默认）；随后移除「API 配置（旧）」tab 与之对应的 `ProviderPanel.vue` |
 | `docs/开发计划-AI陪玩小屋.md` | 状态索引与本章施工日志 |
 
-后续阶段 0 清场时，以上新增文件与改动点需要绕开：`providers.py` 的四类别结构、`service_connections.py` 路由族、`ServiceConnectionsPanel.vue` 与 `connections.ts`、`SettingsModal.vue` 的「服务设置」tab、`api.ts` 的错误文案提取，以及 `main.py` 的服务连接路由挂载。
+后续阶段 0 清场时，以上新增文件与改动点需要绕开：`providers.py` 的四类别结构、`service_connections.py` 路由族、`ServiceConnectionsPanel.vue` 与 `connections.ts`、`SettingsModal.vue` 的「服务设置」tab、`api.ts` 的错误文案提取，以及 `main.py` 的服务连接路由挂载。第十四章原定「除保留项外前端全部删除」中的 `ProviderPanel.vue` 已在本次下线时删除，清场时无需再处理。
 
 **验收结论**
 
@@ -1021,6 +1023,19 @@ flowchart TD
 另：Grok 文字连接真测返回 401 `Invalid token`，是该连接自己的密钥失效，与本次改动无关；默认文字连接 DeepseekFlash 正常。
 
 至此阶段 1 的四类真调用全部完成，先前「真实密钥真测待补」的尾巴可以划掉。
+
+**旧 Provider 面板下线记录（2026-12-05）**
+
+用户要求删掉设置页里的「API 配置（旧）」整页。处理如下：
+
+1. 删除组件 `web/src/components/ProviderPanel.vue`（831 行），并从 `SettingsModal.vue` 移除该 tab 的导航项、`Tab` 类型成员与渲染分支。设置页现在只有：服务设置、角色模板、关系图、话题模板、世界观模板、历史预设。
+2. 旧面板独有、服务设置面板原先没有的三项能力，已搬迁到服务设置面板的文字模型表单，避免功能回退：
+   - 拉取上游模型列表：模型标识输入框右侧「获取列表」，编辑态用已保存连接，新增态用表单临时凭证；结果进入下拉浮层，可点选也可手输。
+   - 按模型自动查价：选中模型后查 OpenRouter，命中即填入 USD 单价与缓存价。
+   - 币种切换换算：货币下拉切换时按汇率把四个价格换算到新币种；价格输入改用 `NumberStepper`。
+3. 未动的部分：后端 `/api/providers` 路由族与 `stores/provider.ts` 全部保留——对话主流程、`AgentWidget`、`AdvancedSettings` 仍依赖它们。本次只下线界面入口，不动数据层。
+4. 验收：浏览器实测设置页只剩 6 个 tab；「获取列表」拉到 2 个模型并显示「已获取 2 个模型」；点选 `deepseek-v4-pro` 后价格自动填为 USD 0.1307 / 4.4；币种从 CNY 切 USD，3 与 6 换算为 0.4491 与 0.8981。`pnpm type-check` 与 `pnpm build` 通过。
+5. 偏差：旧面板的「API Key 二次确认」输入框随面板一起消失，服务设置面板只有单次密钥输入（编辑态留空表示不修改）。属可接受简化，如需要可后续补回。
 
 ## 附录 A 字节服务接口事实
 

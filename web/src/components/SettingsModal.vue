@@ -3,15 +3,13 @@
  * 综合设置中心（居中模态，左侧 tab 导航 + 右侧内容区）
  *
  * tab：
- *  1. 服务连接 —— 阶段 1 新增：文字模型 / 语音识别 / 语音合成 / 生图四类
- *  2. API 配置（旧） —— 内嵌 ProviderPanel，v2 文字模型面板，保留可用
- *  3. 角色模板 —— 可复用的角色卡模板，供新建对话点选；含「新建会话」快速入口
- *  4. 话题模板 —— 常用话题
- *  5. 历史预设 —— 历史表单预设管理
+ *  1. 服务连接 —— 文字模型 / 语音识别 / 语音合成 / 生图四类
+ *  2. 角色模板 —— 可复用的角色卡模板，供新建对话点选；含「新建会话」快速入口
+ *  3. 话题模板 —— 常用话题
+ *  4. 历史预设 —— 历史表单预设管理
  */
 import { computed, ref } from 'vue'
 import { storeToRefs } from 'pinia'
-import ProviderPanel from './ProviderPanel.vue'
 import ServiceConnectionsPanel from './ServiceConnectionsPanel.vue'
 import RelationshipCanvas from './RelationshipCanvas.vue'
 import { useDraftStore } from '@/stores/draft'
@@ -24,7 +22,6 @@ const emit = defineEmits<{ close: [] }>()
 
 type Tab =
   | 'connections'
-  | 'provider'
   | 'character'
   | 'relationship'
   | 'topic'
@@ -34,7 +31,6 @@ const tab = ref<Tab>('connections')
 
 const tabs: Array<{ key: Tab; label: string }> = [
   { key: 'connections', label: '服务设置' },
-  { key: 'provider', label: 'API 配置（旧）' },
   { key: 'character', label: '角色模板' },
   { key: 'relationship', label: '关系图' },
   { key: 'topic', label: '话题模板' },
@@ -259,11 +255,6 @@ const hasHistory = computed(() => history.value.length > 0)
           <!-- 服务设置 tab：四类服务连接（阶段 1） -->
           <div v-if="tab === 'connections'" class="h-full">
             <ServiceConnectionsPanel />
-          </div>
-
-          <!-- Provider tab：内嵌 ProviderPanel（v2 文字模型面板，保留） -->
-          <div v-else-if="tab === 'provider'" class="h-full">
-            <ProviderPanel embedded />
           </div>
 
           <!-- 角色模板 tab -->

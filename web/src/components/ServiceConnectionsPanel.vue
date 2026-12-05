@@ -5,18 +5,23 @@
  * 四个分类：文字模型 / 语音识别 / 语音合成 / 生图。
  * 每类可增删改、设默认、测试连通性；语音合成分类下可浏览内置音色并试听。
  *
- * 与 ProviderPanel 的关系：ProviderPanel 继续服务 v2 原「API 配置」入口；
+ * 文字模型额外支持：从上游拉取模型列表、按模型查价自动填入、切换币种按汇率换算。
  * 本面板读写同一份服务连接文件，文字模型的改动会同步刷新 Provider Store。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 import {
+  fetchModelPricing,
+  fetchModelsByCred,
+  fetchProviderModels,
   listVoices,
   previewVoice,
   testServiceConnection,
   testServiceConnectionByCred,
 } from '@/services/api'
+import { getRates, convertCurrency } from '@/utils/exchange'
 import { useConnectionsStore } from '@/stores/connections'
 import { useProviderStore } from '@/stores/provider'
+import NumberStepper from './NumberStepper.vue'
 import type {
   ApiProtocol,
   AsrEndpointVariant,
@@ -149,6 +154,14 @@ function startNew() {
   formError.value = ''
   formTest.value = { running: false, result: null }
   resetForm(activeCategory.value)
+  resetModelPicker()
+}
+
+function resetModelPicker() {
+  modelsList.value = []
+  modelsError.value = ''
+  modelsDropdownOpen.value = false
+  prevCurrency.value = form.currency
 }
 
 function startEdit(item: ServiceConnectionItem) {
@@ -183,6 +196,7 @@ function startEdit(item: ServiceConnectionItem) {
       cacheWritePerMTok: item.pricing.cacheWritePerMTok,
     })
   }
+  resetModelPicker()
 }
 
 function cancelEdit() {
@@ -214,6 +228,104 @@ function onProtocolChange() {
   if (isDefault) {
     form.baseUrl = protocolOptions.find((o) => o.value === form.protocol)?.baseUrl ?? form.baseUrl
   }
+}
+
+/* ------------------- 文字模型：模型列表 / 查价 / 币种换算 ------------------- */
+
+const modelsLoading = ref(false)
+const modelsList = ref<string[]>([])
+const modelsError = ref('')
+const modelsDropdownOpen = ref(false)
+const pricingLoading = ref(false)
+/** 记录货币切换前的旧值，供换算用 */
+const prevCurrency = ref(form.currency)
+
+const filteredModels = computed(() => {
+  const q = form.model.trim().toLowerCase()
+  if (!q) return modelsList.value
+  return modelsList.value.filter((m) => m.toLowerCase().includes(q))
+})
+
+/** 拉取模型列表：编辑态用已保存 id，新增态用表单临时凭证 */
+async function loadModels() {
+  modelsError.value = ''
+  if (editing.value === 'new') {
+    if (!form.baseUrl.trim()) {
+      modelsError.value = '请先填写接入地址'
+      return
+    }
+    if (!form.apiKey.trim()) {
+      modelsError.value = '请先填写 API Key'
+      return
+    }
+  }
+  modelsLoading.value = true
+  try {
+    const res =
+      typeof editing.value === 'string' && editing.value !== 'new'
+        ? await fetchProviderModels(editing.value)
+        : await fetchModelsByCred(
+            form.baseUrl.trim(),
+            form.apiKey.trim(),
+            form.protocol,
+          )
+    modelsList.value = res.models
+    if (res.models.length === 0) modelsError.value = '上游未返回任何模型'
+  } catch (e) {
+    modelsError.value = (e as Error).message
+    modelsList.value = []
+  } finally {
+    modelsLoading.value = false
+  }
+}
+
+/** 选中模型并自动查价填入（查不到静默跳过，用户可手填） */
+function pickModel(m: string) {
+  form.model = m
+  modelsDropdownOpen.value = false
+  void autofillPricing(m)
+}
+
+async function autofillPricing(modelId: string) {
+  pricingLoading.value = true
+  try {
+    const res = await fetchModelPricing(modelId)
+    if (!res.found || !res.pricing) return
+    const p = res.pricing
+    form.currency = 'USD'
+    prevCurrency.value = 'USD'
+    form.inputPerMTok = p.inputPerMTok
+    form.outputPerMTok = p.outputPerMTok
+    if (p.hasCacheHit) {
+      form.cacheHitEnabled = true
+      form.cacheHitPerMTok = p.cacheHitPerMTok
+    }
+    if (p.hasCacheWrite) {
+      form.cacheWriteEnabled = true
+      form.cacheWritePerMTok = p.cacheWritePerMTok
+    }
+  } catch {
+    // 查价失败不报错，价格表单保持现状
+  } finally {
+    pricingLoading.value = false
+  }
+}
+
+function round4p(n: number): number {
+  return Math.round(n * 10000) / 10000
+}
+
+/** 货币切换：按汇率把四个价格从旧货币换算到新货币 */
+async function onCurrencyChange() {
+  const from = prevCurrency.value
+  const to = form.currency
+  if (from === to) return
+  prevCurrency.value = to
+  const rates = await getRates()
+  form.inputPerMTok = round4p(convertCurrency(form.inputPerMTok, rates, from, to))
+  form.outputPerMTok = round4p(convertCurrency(form.outputPerMTok, rates, from, to))
+  form.cacheHitPerMTok = round4p(convertCurrency(form.cacheHitPerMTok, rates, from, to))
+  form.cacheWritePerMTok = round4p(convertCurrency(form.cacheWritePerMTok, rates, from, to))
 }
 
 /** 表单 → 提交载荷（只带当前分类相关的字段） */
@@ -892,15 +1004,66 @@ function endpointVariantLabel(variant: AsrEndpointVariant | undefined): string {
             />
           </div>
 
-          <!-- 文字模型：模型标识 -->
+          <!-- 文字模型：模型标识（支持手动输入 + 从上游拉取后下拉选择） -->
           <div v-if="activeCategory === 'text' || activeCategory === 'image'" class="flex flex-col gap-1">
-            <label class="text-xs text-text-dim">{{ activeCategory === 'image' ? '默认模型' : '模型标识' }}</label>
+            <div class="flex items-center justify-between">
+              <label class="text-xs text-text-dim">{{ activeCategory === 'image' ? '默认模型' : '模型标识' }}</label>
+              <button
+                v-if="activeCategory === 'text'"
+                type="button"
+                class="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-text-dim hover:bg-bg-hover hover:text-accent disabled:opacity-50"
+                :disabled="modelsLoading"
+                @click="loadModels"
+              >
+                <svg
+                  v-if="modelsLoading"
+                  class="animate-spin"
+                  width="11"
+                  height="11"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                >
+                  <path d="M8 2a6 6 0 1 0 6 6" stroke-linecap="round" />
+                </svg>
+                {{ modelsLoading ? '获取中…' : '获取列表' }}
+              </button>
+            </div>
+            <div v-if="activeCategory === 'text'" class="relative">
+              <input
+                v-model="form.model"
+                type="text"
+                placeholder="deepseek-v4-flash"
+                class="w-full rounded-md border border-border-subtle bg-white px-2.5 py-1.5 text-sm text-text-main outline-none focus:border-accent"
+                @focus="modelsDropdownOpen = modelsList.length > 0"
+                @blur="modelsDropdownOpen = false"
+              />
+              <ul
+                v-if="modelsDropdownOpen && filteredModels.length"
+                class="absolute z-10 mt-1 max-h-52 w-full overflow-y-auto rounded-md border border-border-subtle bg-white py-1 shadow-lg"
+              >
+                <li
+                  v-for="m in filteredModels"
+                  :key="m"
+                  class="cursor-pointer truncate px-2.5 py-1.5 text-sm text-text-main hover:bg-bg-hover"
+                  @mousedown.prevent="pickModel(m)"
+                >
+                  {{ m }}
+                </li>
+              </ul>
+            </div>
             <input
+              v-else
               v-model="form.model"
               type="text"
-              :placeholder="activeCategory === 'image' ? 'doubao-seedream-5-5-261028' : 'deepseek-v4-flash'"
+              placeholder="doubao-seedream-5-5-261028"
               class="w-full rounded-md border border-border-subtle bg-white px-2.5 py-1.5 text-sm text-text-main outline-none focus:border-accent"
             />
+            <span v-if="activeCategory === 'text' && modelsError" class="text-xs text-danger">{{ modelsError }}</span>
+            <span v-else-if="activeCategory === 'text' && modelsList.length" class="text-xs text-text-muted">
+              已获取 {{ modelsList.length }} 个模型，可从下拉选择或手动输入
+            </span>
             <p v-if="activeCategory === 'image'" class="text-[11px] text-text-muted">
               必须填控制台里的完整模型 ID（带日期后缀）；只写 doubao-seedream-5-5 会报「模型不存在」。
             </p>
@@ -939,6 +1102,7 @@ function endpointVariantLabel(variant: AsrEndpointVariant | undefined): string {
                   <select
                     v-model="form.currency"
                     class="rounded-md border border-border-subtle bg-white px-2 py-1 text-sm text-text-main outline-none focus:border-accent"
+                    @change="onCurrencyChange"
                   >
                     <option value="CNY">CNY</option>
                     <option value="USD">USD</option>
@@ -947,35 +1111,18 @@ function endpointVariantLabel(variant: AsrEndpointVariant | undefined): string {
                 </label>
                 <label class="flex flex-col gap-1 text-xs text-text-dim">
                   输入单价 / 百万 token
-                  <input
-                    v-model.number="form.inputPerMTok"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    class="rounded-md border border-border-subtle bg-white px-2 py-1 text-sm text-text-main outline-none focus:border-accent"
-                  />
+                  <NumberStepper v-model="form.inputPerMTok" :base="0.01" />
                 </label>
                 <label class="flex flex-col gap-1 text-xs text-text-dim">
                   输出单价 / 百万 token
-                  <input
-                    v-model.number="form.outputPerMTok"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    class="rounded-md border border-border-subtle bg-white px-2 py-1 text-sm text-text-main outline-none focus:border-accent"
-                  />
+                  <NumberStepper v-model="form.outputPerMTok" :base="0.01" />
                 </label>
                 <label class="flex flex-col gap-1 text-xs text-text-dim">
                   缓存命中单价
-                  <input
-                    v-model.number="form.cacheHitPerMTok"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    class="rounded-md border border-border-subtle bg-white px-2 py-1 text-sm text-text-main outline-none focus:border-accent"
-                  />
+                  <NumberStepper v-model="form.cacheHitPerMTok" :base="0.001" />
                 </label>
               </div>
+              <p v-if="pricingLoading" class="mt-1 text-[11px] text-text-muted">正在按模型名查询价格…</p>
               <label class="mt-2 flex flex-col gap-1 text-xs text-text-dim">
                 思考配置（原生 JSON）
                 <textarea
