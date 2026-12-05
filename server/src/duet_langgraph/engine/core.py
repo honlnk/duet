@@ -156,6 +156,11 @@ class EngineSnapshot:
     ended_reason: str | None = None
     winner: str | None = None
     events: list[GameEvent] = field(default_factory=list)
+    # 待选状态（F-04）：发言已提交、行动权未流转，等待上一位发言者（或规则）指定下一位
+    pending_pick: bool = False
+    pending_pick_by: str | None = None
+    # 已发出的低额提醒键（F-08：pool|role，每角色每额度池只提醒一次）
+    reminded: list[str] = field(default_factory=list)
 
 
 class GameEngine:
@@ -179,6 +184,10 @@ class GameEngine:
         self.verdict: VerdictState | None = None
         self.ended_reason: str | None = None
         self.winner: str | None = None
+        # 待选状态（F-04）与已提醒集合（F-08）
+        self.pending_pick = False
+        self.pending_pick_by: str | None = None
+        self.reminded: set[str] = set()
         self._events: list[GameEvent] = []
         self._seq = 0
 
@@ -303,6 +312,9 @@ class GameEngine:
             raise EngineError("对局已结束")
         self.status = "ended"
         self.ended_reason = reason
+        # 对局结束即不存在「下一位」，待选状态一并清除（F-04）
+        self.pending_pick = False
+        self.pending_pick_by = None
         return self._emit("game_ended", "system", "public", {"reason": reason})
 
     # ----------------------------- 主持回合 -----------------------------
@@ -410,7 +422,7 @@ class GameEngine:
             self.actor = "conductor"
             return
         if self.actor is not None:
-            self._maybe_remind_low_quota(self.actor, events)
+            self.check_low_quota_reminder(self.actor, events)
 
     # ----------------------------- 额度 -----------------------------
 
@@ -430,18 +442,30 @@ class GameEngine:
         sp = self.stage_speech()
         return allowed_chars(self.quota_left(role_id), sp.chars_per_minute)
 
-    def _maybe_remind_low_quota(self, role_id: str, events: list[GameEvent]) -> None:
+    def check_low_quota_reminder(self, role_id: str, events: list[GameEvent]) -> None:
+        """低额提醒统一入口（F-08）：每个角色在每个额度池里只提醒一次。
+
+        两处发起点（行动权流转到该角色 / 该角色发言后池子跌破提醒线）都走这里；
+        事件去重靠 reminded 键（随快照持久化，重启后不会重复提醒）。
+        """
         sp = self.stage_speech()
-        left = self.quota_left(role_id)
-        if left <= sp.seconds and left <= self.rules.speech_defaults.low_quota_remind_sec:
-            events.append(
-                self._emit(
-                    "quota_reminder",
-                    "system",
-                    "public",
-                    {"role": role_id, "leftSec": round(left, 2)},
-                )
+        pool = self._pool_key(role_id, sp)
+        left = self.quota.get(pool, 0.0)
+        threshold = self.rules.speech_defaults.low_quota_remind_sec
+        if not (0 < left <= threshold):
+            return
+        key = f"{pool}|{role_id}"
+        if key in self.reminded:
+            return
+        self.reminded.add(key)
+        events.append(
+            self._emit(
+                "quota_reminder",
+                "system",
+                "public",
+                {"role": role_id, "leftSec": round(left, 2)},
             )
+        )
 
     # ----------------------------- 行动权：自由辩论候选 -----------------------------
 
@@ -523,6 +547,53 @@ class GameEngine:
             "next_assigned", self.actor or "system", "public", {"next": role_id, "by": "actor"}
         )
 
+    # ----------------------------- 待选（F-04） -----------------------------
+
+    def legal_candidates_from(self, perspective_role_id: str | None) -> list[str]:
+        """以指定角色视角计算合法候选（待选期间按上一位发言者视角）。"""
+        if not isinstance(self.stage_action(), FreeAction):
+            return []
+        saved = self.actor
+        if perspective_role_id is not None:
+            self.actor = perspective_role_id
+        try:
+            return self.legal_candidates()
+        finally:
+            self.actor = saved
+
+    def resolve_pending_choice(self, role_id: str | None) -> list[GameEvent]:
+        """处理待选（F-04）：传角色则校验后流转（辩手指定）；传空则规则代选。
+
+        两者都产生 next_assigned 事件；非法角色报错（事件流不变，仍在待选）。
+        待选期间合法候选按上一位发言者的视角计算。
+        """
+        if not self.pending_pick:
+            raise EngineError("当前不在等待指定下一位")
+        if self.status == "ended":
+            raise EngineError("对局已结束")
+        speaker = self.pending_pick_by or self.actor
+        candidates = self.legal_candidates_from(speaker)
+        if role_id is not None and role_id not in candidates:
+            raise EngineError(f"「{role_id}」不能指定：不在合法候选中")
+        events: list[GameEvent] = []
+        self.pending_pick = False
+        self.pending_pick_by = None
+        if role_id is not None:
+            chosen, by = role_id, "actor"
+            source = speaker or "system"
+        else:
+            chosen = self.auto_assign_next()  # 会写入 next_choice，转正后清掉
+            self.next_choice = None
+            by = "rule"
+            source = "system"
+            if chosen is None:
+                self.actor = None
+                return events
+        self.actor = chosen
+        events.append(self._emit("next_assigned", source, "public", {"next": chosen, "by": by}))
+        self.check_low_quota_reminder(chosen, events)
+        return events
+
     # ----------------------------- 发言提交 -----------------------------
 
     def submit_speech(
@@ -531,18 +602,25 @@ class GameEngine:
         *,
         next_choice: str | None = None,
         display_chars: int | None = None,
+        defer_free_advance: bool = False,
     ) -> list[GameEvent]:
         """提交一条发言（提交点：计划 5.2.4）。
 
         - content 为原始发言文本；引擎按允许字数截断（超限处理）。
         - display_chars 供上层按实际展示字数提交（断线续播时不重复扣额度）。
         - next_choice 仅自由辩论有效；非法或缺席时按规则代选（Q-2 / 5.5）。
+        - defer_free_advance（F-04）：用户在自由行动阶段提交且没有现成选择时，
+          发言照常提交（事件、扣额、记忆不变），但行动权不流转——引擎进入
+          「待选」状态，由上一位发言者指定下一位，或计时到期规则代选。
+          这句发言恰好让阶段完成时不进入待选（直接等待主持）。
         返回本句产生的事件列表（发言事件、跳过事件、提醒事件、阶段切换由主持回合完成）。
         """
         if self.status != "running":
             raise EngineError(f"对局不在进行中（当前 {self.status}）")
         if self.waiting_hosting:
             raise EngineError("正在等待主持回合，不能提交发言")
+        if self.pending_pick:
+            raise EngineError("正在等待指定下一位，不能提交发言")
         if self.actor is None or self.actor == "conductor":
             raise EngineError("当前行动者不是角色")
         speaker = self.actor
@@ -589,20 +667,20 @@ class GameEngine:
                     },
                 )
             )
-            if self.quota.get(pool, 0.0) <= self.rules.speech_defaults.low_quota_remind_sec:
-                events.append(
-                    self._emit(
-                        "quota_reminder",
-                        "system",
-                        "public",
-                        {"role": speaker, "leftSec": round(self.quota.get(pool, 0.0), 2)},
-                    )
-                )
+            # 低额提醒（F-08）：与流转时共用同一入口，去重
+            self.check_low_quota_reminder(speaker, events)
 
         self.completed_actions += 1
 
         # 行动权流转
         if is_free:
+            if defer_free_advance and not (next_choice or self.next_choice):
+                # 先评估阶段完成：这句说完阶段就完成时，不进入待选（F-04 #9）
+                self._evaluate_completion(events)
+                if not self.waiting_hosting:
+                    self.pending_pick = True
+                    self.pending_pick_by = speaker
+                return events
             self._advance_free(next_choice, events)
         else:
             self._advance_sequence(events)
@@ -633,7 +711,7 @@ class GameEngine:
         nxt = st.action.actors[self.actor_pos] if self.actor_pos < len(st.action.actors) else None
         self.actor = nxt
         if nxt is not None:
-            self._maybe_remind_low_quota(nxt, events)
+            self.check_low_quota_reminder(nxt, events)
 
     def _advance_free(self, next_choice: str | None, events: list[GameEvent]) -> None:
         choice = next_choice or self.next_choice
@@ -651,7 +729,7 @@ class GameEngine:
                 return
         self.actor = chosen
         events.append(self._emit("next_assigned", "system", "public", {"next": chosen, "by": by}))
-        self._maybe_remind_low_quota(chosen, events)
+        self.check_low_quota_reminder(chosen, events)
 
     # ----------------------------- 阶段完成 -----------------------------
 
@@ -834,6 +912,9 @@ class GameEngine:
             ended_reason=self.ended_reason,
             winner=self.winner,
             events=list(self._events),
+            pending_pick=self.pending_pick,
+            pending_pick_by=self.pending_pick_by,
+            reminded=sorted(self.reminded),
         )
 
     def restore(self, snap: EngineSnapshot, *, mark_interrupted: bool = False) -> None:
@@ -862,6 +943,9 @@ class GameEngine:
         )
         self.ended_reason = snap.ended_reason
         self.winner = snap.winner
+        self.pending_pick = bool(snap.pending_pick)
+        self.pending_pick_by = snap.pending_pick_by
+        self.reminded = set(snap.reminded)
         self._events = list(snap.events)
         self._seq = self._events[-1].seq if self._events else 0
         if mark_interrupted and self.status == "running":

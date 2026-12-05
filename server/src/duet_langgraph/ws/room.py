@@ -15,6 +15,7 @@ import asyncio
 import base64
 import json
 import logging
+import time
 import uuid
 from typing import Any
 
@@ -47,17 +48,19 @@ def default_provider() -> dict[str, Any] | None:
 # ----------------------------- LLM 调用（openai 兼容最小实现） -----------------------------
 
 
-async def llm_call(
+async def _post_chat(
     provider: dict[str, Any],
     messages: list[dict[str, str]],
     temperature: float,
     max_tokens: int,
     thinking: str | None = None,
-) -> tuple[str, dict[str, Any]]:
-    """默认文字连接的最小调用（openai 兼容；阶段 9 换成完整模型构造）。
+    tools: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """openai 兼容最小调用，返回 (assistant message, usage)。
 
     思考模型（如 deepseek 系列）在 max_tokens 吃紧时会先推理——这里按方舟
-    参数显式关闭思考（发言/主持不需要推理链）。
+    参数显式关闭思考（发言/主持/选人不需要推理链）。
+    tools 非空时随请求绑定（选人调用的工具提交式，F-03）。
     """
     import httpx
 
@@ -72,6 +75,8 @@ async def llm_call(
     thinking_config = provider.get("thinking_config")
     if thinking == "off" or thinking_config is None:
         body["chat_template_kwargs"] = {"thinking": False}
+    if tools:
+        body["tools"] = tools
     async with httpx.AsyncClient(timeout=60) as client:
         resp = await client.post(
             f"{base}/chat/completions",
@@ -83,34 +88,46 @@ async def llm_call(
     data = resp.json()
     choice = (data.get("choices") or [{}])[0]
     message = choice.get("message") or {}
+    usage = data.get("usage") or {}
+    return message, usage
+
+
+async def llm_call(
+    provider: dict[str, Any],
+    messages: list[dict[str, str]],
+    temperature: float,
+    max_tokens: int,
+    thinking: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """纯文本调用（发言/主持/摘要）。空输出视为失败。"""
+    message, usage = await _post_chat(provider, messages, temperature, max_tokens, thinking)
     text = message.get("content") or ""
     if not text.strip():
-        finish = choice.get("finish_reason")
+        finish = message.get("finish_reason")
         has_reasoning = bool(message.get("reasoning_content"))
         raise RuntimeError(
             f"文字模型返回空输出（finish_reason={finish}, reasoning={has_reasoning}）"
         )
-    usage = data.get("usage") or {}
     return text, {"input_tokens": int(usage.get("prompt_tokens") or 0)}
+
+
+async def llm_call_message(
+    provider: dict[str, Any],
+    messages: list[dict[str, str]],
+    temperature: float,
+    max_tokens: int,
+    thinking: str | None = None,
+    tools: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """工具提交式调用（F-03 选人）：返回完整 assistant message（含 tool_calls）。"""
+    message, _usage = await _post_chat(provider, messages, temperature, max_tokens, thinking, tools)
+    return message
 
 
 def _default_llm():
     provider = default_provider()
     if provider is None:
         raise RuntimeError("没有配置默认文字连接")
-    return lambda messages, temperature, max_tokens, thinking="off": llm_call(
-        provider, messages, temperature, max_tokens, "off"
-    )
-
-
-def _llm_from_record(record: dict[str, Any]):
-    """按连接完整记录（providers 原始结构，camelCase）构造调用。"""
-    provider = {
-        "base_url": str(record.get("baseUrl", "")),
-        "api_key": str(record.get("apiKey", "")),
-        "model": str(record.get("model", "")),
-        "thinking_config": record.get("thinkingConfig"),
-    }
     return lambda messages, temperature, max_tokens, thinking="off": llm_call(
         provider, messages, temperature, max_tokens, "off"
     )
@@ -123,10 +140,21 @@ def _role_connection(session: RoomSession, role_id: str) -> dict[str, Any] | Non
 
 
 def _llm_for_role(session: RoomSession, role_id: str):
-    """角色发言/摘要用它自己指定的连接；没指定（或连接已失效）用默认连接。"""
+    """角色发言/摘要用它自己指定的连接；没指定（或连接已失效）用默认连接。
+
+    无自带连接时回落 `_default_llm()`——保留整体替换缝隙（发言生成层的测试替身）。
+    """
     record = _role_connection(session, role_id)
     if record is not None:
-        return _llm_from_record(record)
+        provider = {
+            "base_url": str(record.get("baseUrl", "")),
+            "api_key": str(record.get("apiKey", "")),
+            "model": str(record.get("model", "")),
+            "thinking_config": record.get("thinkingConfig"),
+        }
+        return lambda messages, temperature, max_tokens, thinking="off": llm_call(
+            provider, messages, temperature, max_tokens, "off"
+        )
     return _default_llm()
 
 
@@ -412,6 +440,10 @@ class RoomSession:
         self.directive_marker: int | None = None
         # 断线计时
         self.disconnect_timer: asyncio.TimerHandle | None = None
+        # 待选计时（F-04）：用户发言后等待指定下一位的倒计时
+        self.pending_timer: asyncio.TimerHandle | None = None
+        self.pending_deadline: float | None = None  # time.monotonic() 截止点
+        self.pending_suspended_remaining: float | None = None  # 暂停时冻结的剩余秒数
         # 运行锁：流水线推进互斥
         self.flow_lock = asyncio.Lock()
 
@@ -483,6 +515,9 @@ def _snapshot_to_dict(snap) -> dict[str, Any]:
         "ended_reason": snap.ended_reason,
         "winner": snap.winner,
         "events": [e.to_dict() for e in snap.events],
+        "pending_pick": snap.pending_pick,
+        "pending_pick_by": snap.pending_pick_by,
+        "reminded": list(snap.reminded),
     }
 
 
@@ -611,6 +646,10 @@ class RoomHub:
         _restore_memory_summaries(session, game_store.load_role_memories(game_id))
         _attach_hub(self, session)
         self.sessions[game_id] = session
+        # 重启恢复到待选状态：立即规则代选，不让对局卡住（F-04 #10）
+        if engine.pending_pick:
+            events = engine.resolve_pending_choice(None)
+            session.persist(events)
         return session
 
     def switch_current(self, game_id: str) -> None:
@@ -824,6 +863,7 @@ def build_brief(session: RoomSession, role_id: str) -> speaker.RoleBrief:
         allowed_chars=engine.allowed_chars_for(role_id),
         quota_left_sec=engine.quota_left(role_id),
         public_duty=str(member.get("publicDuty", "")),
+        remind_at_sec=engine.rules.speech_defaults.low_quota_remind_sec,
         orchestrations=directive_texts_for(session, role_id),
     )
 
@@ -842,21 +882,77 @@ async def generate_for_actor(session: RoomSession, role_id: str) -> None:
     """生成当前 AI 行动者的发言并暂存（截断到允许字数）。
 
     发言与压缩摘要都用角色自己指定的文字连接（F-24）；没指定用默认连接。
+    自由辩论候选多于 1 个时，选人调用与发言生成并发（F-03）：
+    同一份角色状态与历史、不增加等待；选人失败不影响发言。
     """
     engine = session.engine
     llm = _llm_for_role(session, role_id)
     await _compress_memory_if_needed(session, role_id, llm)
     brief = build_brief(session, role_id)
-    text, usage = await speaker.generate_speech(
-        llm=llm,
-        brief=brief,
-        rules_name=engine.rules.game.name,
-        history=session.memory.context_messages(role_id),
-    )
+    history = session.memory.context_messages(role_id)
+    rules_name = engine.rules.game.name
+
+    pick_task: asyncio.Task | None = None
+    candidates = engine.legal_candidates()
+    if len(candidates) > 1:
+        named = [(rid, (engine.role(rid).name if engine.role(rid) else rid)) for rid in candidates]
+        pick_llm = pick_llm_for_role(session, role_id)
+        pick_task = asyncio.create_task(
+            speaker.pick_next_candidate(
+                llm=pick_llm,
+                brief=brief,
+                rules_name=rules_name,
+                history=history,
+                candidates=named,
+            )
+        )
+    try:
+        text, usage = await speaker.generate_speech(
+            llm=llm,
+            brief=brief,
+            rules_name=rules_name,
+            history=history,
+        )
+    except BaseException:
+        if pick_task is not None and not pick_task.done():
+            pick_task.cancel()
+        raise
+    next_choice: str | None = None
+    if pick_task is not None:
+        try:
+            next_choice = await pick_task
+        except Exception as e:  # noqa: BLE001 - 选人失败不影响发言，交规则代选
+            logger.warning("[room] %s 选人调用失败，交由规则代选：%s", role_id, e)
     quota = engine.allowed_chars_for(role_id)
     shown = truncate_to_quota(text, quota)
-    session.staged = {"role_id": role_id, "text": shown, "truncated": len(shown) < len(text)}
+    session.staged = {
+        "role_id": role_id,
+        "text": shown,
+        "truncated": len(shown) < len(text),
+        "next_choice": next_choice,
+    }
     session.memory.record_usage(role_id, speaker.parse_usage(usage))
+
+
+def pick_llm_for_role(session: RoomSession, role_id: str) -> speaker.ToolLlmCall:
+    """选人调用的模型入口（F-03）：角色自己的连接 + 工具提交（测试可整体替换）。"""
+    record = _role_connection(session, role_id)
+    if record is not None:
+        provider = {
+            "base_url": str(record.get("baseUrl", "")),
+            "api_key": str(record.get("apiKey", "")),
+            "model": str(record.get("model", "")),
+            "thinking_config": record.get("thinkingConfig"),
+        }
+    else:
+        provider = default_provider()
+        if provider is None:
+            raise RuntimeError("没有配置默认文字连接")
+
+    async def call(messages, temperature, max_tokens, thinking, tools):
+        return await llm_call_message(provider, messages, temperature, max_tokens, thinking, tools)
+
+    return call
 
 
 async def _compress_memory_if_needed(session: RoomSession, role_id: str, llm) -> None:
@@ -952,10 +1048,74 @@ def _arm_disconnect_timer(session: RoomSession, hub: RoomHub) -> None:
     def _pause() -> None:
         if session.connections or session.engine.status != "running":
             return
-        session.engine.pause("viewer_lost")
-        session.persist([session.engine.events[-1]])
+        event = session.engine.pause("viewer_lost")
+        _suspend_pending_timer(session)
+        session.persist([event])
 
     session.disconnect_timer = loop.call_later(VIEWER_LOST_TIMEOUT_S, _pause)
+
+
+# ----------------------------- 待选计时（F-04） -----------------------------
+
+PENDING_CHOICE_TIMEOUT_S = 15.0
+
+
+def _cancel_pending_timer(session: RoomSession) -> None:
+    if session.pending_timer is not None:
+        session.pending_timer.cancel()
+        session.pending_timer = None
+    session.pending_deadline = None
+    session.pending_suspended_remaining = None
+
+
+def _arm_pending_timer(session: RoomSession, seconds: float | None = None) -> None:
+    """进入/恢复待选：启动规则代选倒计时（暂停恢复时按剩余秒数续计时）。"""
+    _cancel_pending_timer(session)
+    wait = PENDING_CHOICE_TIMEOUT_S if seconds is None else max(0.0, seconds)
+    session.pending_deadline = time.monotonic() + wait
+    loop = asyncio.get_event_loop()
+    session.pending_timer = loop.call_later(
+        wait, lambda: asyncio.ensure_future(_on_pending_timeout(session))
+    )
+
+
+def _suspend_pending_timer(session: RoomSession) -> None:
+    """暂停时挂起待选计时：取消定时器并冻结剩余秒数（暂停期间不代选）。"""
+    if session.pending_timer is not None:
+        session.pending_timer.cancel()
+        session.pending_timer = None
+    if session.pending_deadline is not None:
+        session.pending_suspended_remaining = max(0.0, session.pending_deadline - time.monotonic())
+
+
+def pending_remaining_sec(session: RoomSession) -> float:
+    if not session.engine.pending_pick:
+        return 0.0
+    if session.pending_suspended_remaining is not None:
+        return session.pending_suspended_remaining  # 挂起中：剩余时间冻结
+    if session.pending_deadline is None:
+        return PENDING_CHOICE_TIMEOUT_S
+    return max(0.0, session.pending_deadline - time.monotonic())
+
+
+async def _on_pending_timeout(session: RoomSession) -> None:
+    """待选计时到期：规则代选并推进流水线。"""
+    _cancel_pending_timer(session)
+    engine = session.engine
+    if not engine.pending_pick or engine.status != "running":
+        return
+    await _resolve_pending_choice(session, None)
+
+
+async def _resolve_pending_choice(session: RoomSession, role_id: str | None) -> None:
+    """处理待选（用户点选 / 计时到期）：流转行动权并推进流水线（F-04）。"""
+    _cancel_pending_timer(session)
+    engine = session.engine
+    events = engine.resolve_pending_choice(role_id)
+    session.persist(events)
+    await session.broadcast_events(events)
+    await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+    await _advance_pipeline(session)
 
 
 # ----------------------------- 编排指示（计划 10） -----------------------------
@@ -1058,6 +1218,14 @@ def _snapshot_payload(session: RoomSession) -> dict[str, Any]:
         "displaying": displaying,
         "staged": session.staged,
         "control": dict(engine.control),
+        # 待选信息（F-04）：by=上一位发言者，candidates=合法候选，remainingSec=剩余倒计时
+        "pendingChoice": {
+            "by": engine.pending_pick_by or engine.actor,
+            "candidates": engine.legal_candidates_from(engine.pending_pick_by or engine.actor),
+            "remainingSec": round(pending_remaining_sec(session), 1),
+        }
+        if engine.pending_pick
+        else None,
         "statistics": engine.statistics() if engine.status == "ended" else None,
         "events": [e.to_dict() for e in engine.events],
         "pending": game_store.list_open_pendings(session.game_id),
@@ -1094,6 +1262,8 @@ async def _handle_message(
                 # 冻结合成推送；恢复时页面以句边界 audio_sync 重新合成剩余句子（7.4）
                 if session.tts_task is not None and not session.tts_task.done():
                     session.tts_task.cancel()
+                # 待选计时挂起：暂停期间不代选（F-04 #8）
+                _suspend_pending_timer(session)
                 await session.broadcast(
                     {"type": "event", "event": event.to_dict(), "gameId": session.game_id}
                 )
@@ -1112,6 +1282,11 @@ async def _handle_message(
             await session.broadcast(
                 {"type": "event", "event": event.to_dict(), "gameId": session.game_id}
             )
+        elif mtype == "pick_next":
+            # 待选期间的点选（F-04）：合法立即流转；非法报错、选人条不关闭
+            if not engine.pending_pick:
+                raise EngineError("当前不在等待指定下一位")
+            await _resolve_pending_choice(session, str(message.get("roleId", "")))
         elif mtype == "display_started":
             await _cmd_display_started(session)
         elif mtype == "audio_sync":
@@ -1162,6 +1337,7 @@ async def start_game_session(hub: RoomHub, session: RoomSession) -> RoomSession 
         candidate = hub.get_session(old_id)
         if candidate is not None and candidate.engine.status == "running":
             event = candidate.engine.pause("user")
+            _suspend_pending_timer(candidate)
             candidate.persist([event])
             await candidate.broadcast_events([event])
             await candidate.broadcast({"type": "game_update", **_snapshot_payload(candidate)})
@@ -1188,6 +1364,14 @@ async def resume_game_session(session: RoomSession) -> None:
     session.persist([event])
     await session.broadcast({"type": "event", "event": event.to_dict(), "gameId": session.game_id})
     await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+    # 待选中：按剩余时间恢复计时（暂停期间不代选，F-04 #8）
+    if engine.pending_pick:
+        remaining = pending_remaining_sec(session)
+        if remaining <= 0:
+            await _resolve_pending_choice(session, None)
+            return
+        _arm_pending_timer(session, remaining)
+        return
     # 恢复流水线：等待主持则跑主持，否则推进生成/展示
     await _advance_pipeline(session)
 
@@ -1215,6 +1399,9 @@ async def _advance_pipeline(session: RoomSession) -> None:
     """推进流水线：主持回合 → 裁决提案 → AI 行动者生成；用户当值等待。"""
     engine = session.engine
     if engine.status != "running":
+        return
+    if engine.pending_pick:
+        # 待选中：行动权未流转，等点选或计时到期（F-04）
         return
     if engine.waiting_hosting:
         # 阶段收尾：就地跑主持回合（host_complete 后递归推进下一阶段）
@@ -1271,7 +1458,13 @@ async def _show_staged(session: RoomSession) -> None:
     if session.staged is None or session.displaying is not None:
         return
     staged = session.staged
-    session.displaying = {"role_id": staged["role_id"], "text": staged["text"], "boundary": 0}
+    session.displaying = {
+        "role_id": staged["role_id"],
+        "text": staged["text"],
+        "boundary": 0,
+        # AI 选人结果（F-03）：随展示提交传给引擎，提交时再校验
+        "next_choice": staged.get("next_choice"),
+    }
     session.displaying_committed = False
     await session.broadcast(
         {
@@ -1293,7 +1486,9 @@ async def _cmd_display_started(session: RoomSession) -> None:
     displaying = session.displaying
     if session.staged is None or session.staged["role_id"] != displaying["role_id"]:
         return  # 重启恢复的展示：已提交过，不重复扣额度
-    events = session.engine.submit_speech(displaying["text"])
+    events = session.engine.submit_speech(
+        displaying["text"], next_choice=displaying.get("next_choice")
+    )
     session.displaying_committed = True
     session.staged = None
     session.persist(events)
@@ -1306,7 +1501,7 @@ async def _cmd_display_started(session: RoomSession) -> None:
 async def _pregenerate_next(session: RoomSession) -> None:
     """展示期间预生成再下一位（只预生成一条；用户当值不预生成）。"""
     engine = session.engine
-    if engine.status != "running" or engine.waiting_hosting:
+    if engine.status != "running" or engine.waiting_hosting or engine.pending_pick:
         return
     actor = engine.current_actor()
     if actor is None or engine.controller_of_actor() == "user":
@@ -1342,6 +1537,10 @@ async def _cmd_takeover(session: RoomSession, role_id: str) -> None:
         session.generate_task.cancel()
     session.persist(events)
     await session.broadcast_events(events)
+    # 待选期间接管了别的角色：上一位发言者不再由用户控制 → 立即规则代选（F-04 #9）
+    if session.engine.pending_pick:
+        await _resolve_pending_choice(session, None)
+        return
     await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
 
 
@@ -1350,6 +1549,10 @@ async def _cmd_release(session: RoomSession, role_id: str) -> None:
     events = session.engine.release(role_id)
     session.persist(events)
     await session.broadcast_events(events)
+    # 待选期间交还上一位发言者：立即规则代选（F-04 #9）
+    if session.engine.pending_pick:
+        await _resolve_pending_choice(session, None)
+        return
     await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
     if (
         session.engine.status == "running"
@@ -1372,10 +1575,16 @@ async def _cmd_submit_speech(session: RoomSession, message: dict[str, Any]) -> N
     if actor is None or actor == "conductor" or engine.controller_of(actor) != "user":
         raise EngineError("当前行动者不由用户控制，不能代为提交")
     next_choice = message.get("nextChoice") or None
-    events = engine.submit_speech(text, next_choice=next_choice)
+    is_free = engine.stage_action() is not None and engine.stage_action().kind == "free"
+    # 用户自由辩论发言且没有现成选择：暂缓流转，进入待选（F-04）
+    defer = bool(is_free and not next_choice and engine.next_choice is None)
+    events = engine.submit_speech(text, next_choice=next_choice, defer_free_advance=defer)
     session.persist(events)
     await session.broadcast_events(events)
     session.memory.commit_events(events)
+    if engine.pending_pick:
+        # 进入待选：启动 15 秒倒计时（计时到期规则代选）
+        _arm_pending_timer(session)
     await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
     await _advance_pipeline(session)
 
@@ -1559,6 +1768,7 @@ async def _cmd_resolve_pending(session: RoomSession, message: dict[str, Any]) ->
     elif kind == PENDING_END_GAME:
         if approved:
             event = engine.end("user_request")
+            _cancel_pending_timer(session)
             session.persist([event])
             await session.broadcast_events([event])
             await work("✅ 对局已按用户要求结束")

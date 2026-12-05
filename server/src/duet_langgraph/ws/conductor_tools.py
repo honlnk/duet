@@ -628,6 +628,10 @@ class EndGameTool(_Tool):
         if status not in ("running", "paused", "pending"):
             return f"对局状态为 {status}，不能结束。"
         event = self.ctx.session.engine.end("user_request")
+        # 对局结束即无「下一位」：待选计时一并取消（F-04 #9）
+        from .room import _cancel_pending_timer
+
+        _cancel_pending_timer(self.ctx.session)
         self.ctx.session.persist([event])
         await self.ctx.session.broadcast_events([event])
         await self.ctx.session.broadcast({"type": "game_update", **_snap(self.ctx.session)})

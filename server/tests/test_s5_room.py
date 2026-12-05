@@ -56,6 +56,11 @@ def room_client(tmp_path, monkeypatch):
         return call
 
     monkeypatch.setattr(room_mod, "_default_llm", scripted_llm)
+    # F-03：选人调用替换为脚本替身（固定提交 con-1，不连真实服务）
+    from testkit_room import install_fake_pick
+
+    install_fake_pick(monkeypatch, "con-1")
+
     monkeypatch.setattr(room_mod, "VIEWER_LOST_TIMEOUT_S", 0.3)
 
     # 阶段 9 起指挥家走 Agent 循环；测试里替换为固定回复（不连真实模型）
