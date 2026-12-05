@@ -146,7 +146,9 @@ def generate_guide() -> str:
 
     add("## 八、阶段（stages）")
     add("")
-    add("阶段按数组顺序推进。每个阶段：`id`、`name`、`action`（三选一）、`completion`（完成条件）、")
+    add(
+        "阶段按数组顺序推进。每个阶段：`id`、`name`、`action`（三选一）、`completion`（完成条件）、"
+    )
     add("`hostPrompt`（完成后主持切换时的提示）。最后一个阶段必须是 conductor（裁决）阶段。")
     add("")
     add("### sequence：固定顺序")

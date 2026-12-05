@@ -11,7 +11,9 @@ from testkit_engine import assert_sequence, events_of, standard_engine, standard
 
 def speech_events(engine: GameEngine) -> list[tuple[str, str, int]]:
     return [
-        (e.source, e.payload["text"], e.payload["chars"]) for e in engine.events if e.type == "speech"
+        (e.source, e.payload["text"], e.payload["chars"])
+        for e in engine.events
+        if e.type == "speech"
     ]
 
 
@@ -113,12 +115,20 @@ def test_full_standard_debate_flow():
 
     # —— 行动顺序逐条断言
     speakers = [s for s, _t, _c in speech_events(engine)]
-    assert speakers == [
-        "pro-1", "con-1",  # 立论
-        "pro-2", "con-2", "pro-3", "con-3",  # 攻辩
-        *[s for s in speakers[6:-2]],  # 自由辩论（见下）
-        "con-4", "pro-4",  # 总结
-    ]
+    assert (
+        speakers
+        == [
+            "pro-1",
+            "con-1",  # 立论
+            "pro-2",
+            "con-2",
+            "pro-3",
+            "con-3",  # 攻辩
+            *[s for s in speakers[6:-2]],  # 自由辩论（见下）
+            "con-4",
+            "pro-4",  # 总结
+        ]
+    )
     # 自由辩论部分首位是 pro-1，之后每次都是对方阵营或规则代选出的合法候选
     free_speakers = speakers[6:-2]
     assert free_speakers[0] == "pro-1"

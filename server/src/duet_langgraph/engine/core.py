@@ -478,12 +478,8 @@ class GameEngine:
 
         def sort_key(role_id: str) -> tuple[float, int, int]:
             faction_left = self.quota_left(role_id)
-            speak_count = sum(
-                1 for e in self._events if e.type == "speech" and e.source == role_id
-            )
-            order = next(
-                (i for i, r in enumerate(self.rules.roles) if r.id == role_id), 999
-            )
+            speak_count = sum(1 for e in self._events if e.type == "speech" and e.source == role_id)
+            order = next((i for i, r in enumerate(self.rules.roles) if r.id == role_id), 999)
             return (-faction_left, speak_count, order)
 
         chosen = sorted(candidates, key=sort_key)[0]
@@ -558,6 +554,7 @@ class GameEngine:
                     self._stage_visibility(),
                     {
                         "text": shown,
+                        "roleName": self.role(speaker).name if self.role(speaker) else speaker,
                         "chars": chars,
                         "truncated": len(shown) < len(content)
                         or (display_chars or 0) < len(content),
@@ -609,11 +606,7 @@ class GameEngine:
         assert isinstance(st.action, SequenceAction)
         # 固定顺序：按出现次序推进（重复角色按序行动）
         self.actor_pos += 1
-        nxt = (
-            st.action.actors[self.actor_pos]
-            if self.actor_pos < len(st.action.actors)
-            else None
-        )
+        nxt = st.action.actors[self.actor_pos] if self.actor_pos < len(st.action.actors) else None
         self.actor = nxt
         if nxt is not None:
             self._maybe_remind_low_quota(nxt, events)
@@ -633,11 +626,7 @@ class GameEngine:
                 self.actor = None
                 return
         self.actor = chosen
-        events.append(
-            self._emit(
-                "next_assigned", "system", "public", {"next": chosen, "by": by}
-            )
-        )
+        events.append(self._emit("next_assigned", "system", "public", {"next": chosen, "by": by}))
         self._maybe_remind_low_quota(chosen, events)
 
     # ----------------------------- 阶段完成 -----------------------------
@@ -774,9 +763,7 @@ class GameEngine:
         if previous is not None:
             self.control[previous] = "ai"
             events.append(
-                self._emit(
-                    "takeover", "system", "public", {"role": previous, "controller": "ai"}
-                )
+                self._emit("takeover", "system", "public", {"role": previous, "controller": "ai"})
             )
         self.control[role_id] = "user"
         events.append(
@@ -789,9 +776,7 @@ class GameEngine:
         if self.controller_of(role_id) != "user":
             raise EngineError(f"角色「{role_id}」不由用户控制")
         self.control[role_id] = "ai"
-        event = self._emit(
-            "takeover", "system", "public", {"role": role_id, "controller": "ai"}
-        )
+        event = self._emit("takeover", "system", "public", {"role": role_id, "controller": "ai"})
         return [event]
 
     # ----------------------------- 快照 -----------------------------
@@ -862,8 +847,7 @@ class GameEngine:
     def statistics(self) -> dict[str, Any]:
         """发言统计（计划 5.4）：每人次数、字数、用时；双方合计。引擎数据，直接展示。"""
         per_role: dict[str, dict[str, Any]] = {
-            r.id: {"name": r.name, "count": 0, "chars": 0, "seconds": 0.0}
-            for r in self.rules.roles
+            r.id: {"name": r.name, "count": 0, "chars": 0, "seconds": 0.0} for r in self.rules.roles
         }
         for e in self._events:
             if e.type != "speech":

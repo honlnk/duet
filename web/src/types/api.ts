@@ -224,3 +224,106 @@ export interface VoicePreviewResponse {
   audioBase64: string
   bytes: number
 }
+
+/* ------------------------------------------------------------------ */
+/* 对局与房间通道（阶段 5）                                            */
+/* ------------------------------------------------------------------ */
+
+/** 角色预设（角色库） */
+export interface CharacterPreset {
+  id: string
+  slot: string
+  name: string
+  style: string
+  voices: Record<string, string>
+  materialId: string
+}
+
+/** 玩法预设（游戏库） */
+export interface GamePreset {
+  id: string
+  name: string
+  intro: string
+  topic: string
+  rulesPackage: Record<string, unknown>
+  cast: Array<{ slot: string; characterId: string }>
+  scene: { description: string; backgroundId: string }
+}
+
+/** 对局列表项（只显示游戏名称） */
+export interface GameListItem {
+  id: string
+  name: string
+  status: 'pending' | 'running' | 'paused' | 'ended'
+  winner: string | null
+  current: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+/** 引擎事件（房间通道与详情接口共用） */
+export interface RoomEvent {
+  seq: number
+  type: string
+  source: string
+  visibility: string
+  payload: Record<string, unknown>
+  ts: number
+}
+
+/** 裁决待确认 */
+export interface VerdictPending {
+  id: string
+  kind: 'verdict'
+  payload: { winner: string; reason: string }
+}
+
+/** 房间快照 */
+export interface RoomSnapshot {
+  type: 'snapshot'
+  gameId: string
+  status: 'pending' | 'running' | 'paused' | 'ended'
+  pauseReason?: string
+  stage?: { id: string; name: string }
+  actor?: string | null
+  controller?: string
+  quota?: Record<string, number>
+  waitingHosting?: boolean
+  hostKind?: string
+  verdict?: { winner: string; reason: string; status: string } | null
+  winner?: string | null
+  displaying?: { roleId: string; text: string; committed: boolean; resumeFrom: number } | null
+  staged?: { role_id: string; text: string } | null
+  control?: Record<string, string>
+  statistics?: RoomStatistics | null
+  events: RoomEvent[]
+  pending?: VerdictPending[]
+  topic?: string
+  roles?: Array<{ id: string; name: string; faction: string; duty: string }>
+  factions?: Array<{ id: string; name: string }>
+  gameName?: string
+  presetName?: string
+}
+
+export interface RoomStatistics {
+  roles: Record<string, { name: string; count: number; chars: number; seconds: number }>
+  factions: Record<string, { count: number; chars: number; seconds: number }>
+  winner: string | null
+  verdictReason: string | null
+}
+
+/** 指挥家事件 */
+export interface ConductorEvent {
+  type: 'conductor_event'
+  kind: 'reply' | 'user_message' | 'pending'
+  text?: string
+  pending?: VerdictPending
+  gameId: string
+}
+
+/** 指挥家工作对话条目 */
+export interface ConductorChat {
+  role: string
+  content: string
+  ts: number
+}

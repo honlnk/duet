@@ -3,7 +3,7 @@
 - 开发：uvicorn duet_langgraph.main:app --port 23892（前端走 vite dev server）
 - 生产：duet-langgraph（控制台入口，DUET_ENV 默认 production，托管 web 构建产物）
 
-v3 清场后最小集合：健康检查、服务连接（含价格汇率）、静态托管。
+v3 装配：健康检查、服务连接（含价格汇率）、素材、对局（角色库）、房间通道、静态托管。
 """
 
 from __future__ import annotations
@@ -28,17 +28,28 @@ from .routes import (
     service_connections,
 )
 from .routes import (
+    games as games_routes,
+)
+from .routes import (
     materials as materials_routes,
 )
+from .store import games as game_store
+from .store import library as library_store
 from .store import materials as material_store
 from .store import providers as provider_store
+from .ws.room import room_websocket
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     provider_store.validate_providers()
-    # 内置素材随包发布，首次运行播种（幂等）
+    # 内置素材与角色库随包发布，首次运行播种（幂等）
     material_store.seed_builtins()
+    library_store.seed_builtins()
+    # 服务重启：进行中的对局转为暂停（计划 5.8）
+    interrupted = game_store.recover_running_to_paused()
+    if interrupted:
+        print(f"[startup] {len(interrupted)} 场进行中的对局已转为暂停（服务中断）")
     yield
 
 
@@ -50,7 +61,7 @@ class SPAStaticFiles(StaticFiles):
     """
 
     async def get_response(self, path: str, scope):
-        # /api 未命中路由时保持 404，不做 SPA 回退
+        # /api、/ws 未命中路由时保持 404，不做 SPA 回退
         spa_ok = scope["method"] == "GET" and not path.startswith(("api/", "ws/"))
 
         try:
@@ -72,9 +83,7 @@ def _register_static(app: FastAPI) -> None:
     """
     cfg = get_config()
     if cfg.env != "production":
-        dev_message = {
-            "message": "后端运行于开发模式，仅提供 API。前端请访问 vite dev server。"
-        }
+        dev_message = {"message": "后端运行于开发模式，仅提供 API。前端请访问 vite dev server。"}
         app.get("/")(lambda: JSONResponse(dev_message))
         return
 
@@ -103,8 +112,10 @@ def create_app() -> FastAPI:
     app.include_router(providers.router)
     app.include_router(service_connections.router)
     app.include_router(materials_routes.router)
+    app.include_router(games_routes.router)
     app.include_router(pricing.router)
     app.include_router(exchange.router)
+    app.add_api_websocket_route("/ws/room/{game_id}", room_websocket)
     _register_static(app)
     return app
 

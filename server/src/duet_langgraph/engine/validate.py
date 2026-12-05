@@ -99,8 +99,7 @@ def validate_rule_package(data: Any) -> list[str]:
             for c in iter_conditions(st.completion):
                 if c.fact == "candidateFactionQuota" and not isinstance(a, FreeAction):
                     errors.append(
-                        f"阶段「{st.id}」完成条件使用了 candidateFactionQuota，"
-                        "但该阶段不是自由行动"
+                        f"阶段「{st.id}」完成条件使用了 candidateFactionQuota，但该阶段不是自由行动"
                     )
 
     duplicated = {sid for sid in stage_ids if stage_ids.count(sid) > 1}
@@ -116,8 +115,7 @@ def validate_rule_package(data: Any) -> list[str]:
             if first_role is None:
                 continue  # 已在第 4 项报过
             if not any(
-                r.faction != first_role.faction or r.id == first_role.id
-                for r in rules.roles
+                r.faction != first_role.faction or r.id == first_role.id for r in rules.roles
             ):
                 errors.append(f"阶段「{st.id}」首位行动者没有任何可指定的候选对象")
 
@@ -134,9 +132,7 @@ def validate_rule_package(data: Any) -> list[str]:
         if st.completion is None and isinstance(st.action, SequenceAction):
             pass  # 固定序列走完即完成，可到达下一阶段
         if st.completion is None and not isinstance(st.action, SequenceAction):
-            errors.append(
-                f"阶段「{st.id}」既没有完成条件也不是固定序列，无法到达结束"
-            )
+            errors.append(f"阶段「{st.id}」既没有完成条件也不是固定序列，无法到达结束")
 
     # 8. 指挥家权限不与产品授权边界冲突
     if not rules.conductor.confirm_before_declare:

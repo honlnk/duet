@@ -72,7 +72,13 @@ def test_legacy_file_text_and_default_unchanged(tmp_path, monkeypatch):
     assert body["defaultId"] == "prov_2"
     item = body["providers"][1]
     assert set(item.keys()) == {
-        "id", "name", "baseUrl", "model", "protocol", "pricing", "apiKeyMasked"
+        "id",
+        "name",
+        "baseUrl",
+        "model",
+        "protocol",
+        "pricing",
+        "apiKeyMasked",
     }
     assert item["apiKeyMasked"] == "sk-***2222"
 
@@ -160,7 +166,12 @@ def test_three_new_categories_crud_and_independent_defaults(tmp_path, monkeypatc
     # 更新：密钥留空不修改；字段可改
     updated = client.put(
         f"/api/service-connections/{tts['id']}",
-        json={"name": "豆包合成（改）", "apiKey": "", "generation": "2.0", "resourceId": "seed-tts-2.0"},
+        json={
+            "name": "豆包合成（改）",
+            "apiKey": "",
+            "generation": "2.0",
+            "resourceId": "seed-tts-2.0",
+        },
     ).json()
     tts2 = next(c for c in updated["connections"] if c["id"] == tts["id"])
     assert tts2["name"] == "豆包合成（改）"
@@ -175,9 +186,7 @@ def test_three_new_categories_crud_and_independent_defaults(tmp_path, monkeypatc
         "/api/service-connections",
         json={"category": "tts", "name": "备用合成", "apiKey": "tts-key-999999"},
     ).json()
-    spare = next(
-        c for c in second_tts["connections"] if c["name"] == "备用合成"
-    )
+    spare = next(c for c in second_tts["connections"] if c["name"] == "备用合成")
     assert client.delete(f"/api/service-connections/{spare['id']}").status_code == 200
 
     # 不存在
@@ -425,16 +434,24 @@ def test_tts_connection_test_3_and_2(tmp_path, monkeypatch):
     lines = [
         json.dumps({"event": "ready", "session_id": "s1"}),
         json.dumps({"event": "audio", "audio": audio}),
-        json.dumps({"event": "final", "is_final": True, "reason": "TTS_STREAM_FINAL_REASON_CLOSED"}),
+        json.dumps(
+            {"event": "final", "is_final": True, "reason": "TTS_STREAM_FINAL_REASON_CLOSED"}
+        ),
     ]
     calls = []
     install_fake_http(
         monkeypatch,
-        [(lambda m, u: m == "POST" and "/text-to-speech/" in u, lambda kw: FakeStreamResponse(200, lines))],
+        [
+            (
+                lambda m, u: m == "POST" and "/text-to-speech/" in u,
+                lambda kw: FakeStreamResponse(200, lines),
+            )
+        ],
         calls,
     )
     body = client.post(
-        f"/api/service-connections/{conn3['id']}/test", json={"voiceId": "multi_female_tuanzi_v3_uranus_bigtts"}
+        f"/api/service-connections/{conn3['id']}/test",
+        json={"voiceId": "multi_female_tuanzi_v3_uranus_bigtts"},
     ).json()
     assert body["ok"] is True, body
     assert body["audioBytes"] == len(b"fake-mp3-bytes")
@@ -450,11 +467,17 @@ def test_tts_connection_test_3_and_2(tmp_path, monkeypatch):
     calls2 = []
     install_fake_http(
         monkeypatch,
-        [(lambda m, u: u.endswith("/tts/unidirectional"), lambda kw: FakeStreamResponse(200, lines2))],
+        [
+            (
+                lambda m, u: u.endswith("/tts/unidirectional"),
+                lambda kw: FakeStreamResponse(200, lines2),
+            )
+        ],
         calls2,
     )
     body = client.post(
-        f"/api/service-connections/{conn2['id']}/test", json={"voiceId": "zh_female_tuanzi_uranus_bigtts"}
+        f"/api/service-connections/{conn2['id']}/test",
+        json={"voiceId": "zh_female_tuanzi_uranus_bigtts"},
     ).json()
     assert body["ok"] is True, body
     assert calls2[0]["headers"]["X-Api-Resource-Id"] == "seed-tts-2.0"
@@ -463,11 +486,17 @@ def test_tts_connection_test_3_and_2(tmp_path, monkeypatch):
     # 失败：上游 403
     install_fake_http(
         monkeypatch,
-        [(lambda m, u: u.endswith("/tts/unidirectional"), lambda kw: FakeStreamResponse(403, [], {"error": "denied"}))],
+        [
+            (
+                lambda m, u: u.endswith("/tts/unidirectional"),
+                lambda kw: FakeStreamResponse(403, [], {"error": "denied"}),
+            )
+        ],
         [],
     )
     body = client.post(
-        f"/api/service-connections/{conn2['id']}/test", json={"voiceId": "zh_female_tuanzi_uranus_bigtts"}
+        f"/api/service-connections/{conn2['id']}/test",
+        json={"voiceId": "zh_female_tuanzi_uranus_bigtts"},
     ).json()
     assert body["ok"] is False
     assert "403" in body["detail"]
@@ -498,7 +527,9 @@ def test_image_connection_test_success_and_failure(tmp_path, monkeypatch):
         [
             (
                 lambda m, u: u.endswith("/images/generations"),
-                lambda kw: FakeResponse(400, {"error": {"code": "InvalidParameter", "message": "bad size"}}),
+                lambda kw: FakeResponse(
+                    400, {"error": {"code": "InvalidParameter", "message": "bad size"}}
+                ),
             )
         ],
         [],
@@ -583,7 +614,9 @@ def test_voices_catalog_and_preview(tmp_path, monkeypatch):
     audio_b64 = base64.b64encode(b"preview-audio").decode()
     lines = [
         json.dumps({"event": "audio", "audio": audio_b64}),
-        json.dumps({"event": "final", "is_final": True, "reason": "TTS_STREAM_FINAL_REASON_CLOSED"}),
+        json.dumps(
+            {"event": "final", "is_final": True, "reason": "TTS_STREAM_FINAL_REASON_CLOSED"}
+        ),
     ]
     install_fake_http(
         monkeypatch,
@@ -639,11 +672,7 @@ def test_asr_frame_encoding_matches_protocol():
 
 def test_asr_decode_server_frames():
     body = json.dumps({"result": {"text": "你好", "utterances": []}}).encode()
-    frame = (
-        bytes((0x11, 0x90, 0x10, 0x00))
-        + len(body).to_bytes(4, "big")
-        + body
-    )
+    frame = bytes((0x11, 0x90, 0x10, 0x00)) + len(body).to_bytes(4, "big") + body
     decoded = service_probe.decode_frame(frame)
     assert decoded["messageType"] == service_probe.MSG_FULL_RESPONSE
     assert decoded["payload"]["result"]["text"] == "你好"
@@ -651,11 +680,7 @@ def test_asr_decode_server_frames():
     # 错误帧：4 字节错误码 + 4 字节消息长度 + UTF-8 消息
     msg = "音频格式错误".encode()
     err_payload = (45000151).to_bytes(4, "big") + len(msg).to_bytes(4, "big") + msg
-    err_frame = (
-        bytes((0x11, 0xF0, 0x00, 0x00))
-        + len(err_payload).to_bytes(4, "big")
-        + err_payload
-    )
+    err_frame = bytes((0x11, 0xF0, 0x00, 0x00)) + len(err_payload).to_bytes(4, "big") + err_payload
     decoded = service_probe.decode_frame(err_frame)
     assert decoded["errorCode"] == 45000151
     assert decoded["errorMessage"] == "音频格式错误"
@@ -695,15 +720,13 @@ def _serve_fake_asr(port: int, reply: bytes, captured: dict, ready: threading.Ev
 
 def test_asr_connection_test_against_fake_ws(tmp_path, monkeypatch):
     client = make_client(tmp_path, monkeypatch)
-    conn = make_conn(
-        client, "asr", baseUrl="", resourceId="volc.seedasr.sauc.duration"
-    )
+    conn = make_conn(client, "asr", baseUrl="", resourceId="volc.seedasr.sauc.duration")
     # baseUrl 留空时后端取默认 openspeech 地址；测试里指向本地假服务
     port = _free_port()
     result_payload = json.dumps({"result": {"text": "你好世界"}}).encode()
-    reply = bytes((0x11, 0x90, 0x10, 0x00)) + len(result_payload).to_bytes(
-        4, "big"
-    ) + result_payload
+    reply = (
+        bytes((0x11, 0x90, 0x10, 0x00)) + len(result_payload).to_bytes(4, "big") + result_payload
+    )
     captured: dict = {}
     ready = threading.Event()
     thread = threading.Thread(
@@ -727,10 +750,19 @@ def test_asr_connection_test_against_fake_ws(tmp_path, monkeypatch):
     config_frame = captured["frames"][0]
     assert config_frame[:4] == bytes((0x11, 0x10, 0x11, 0x00))
     config = json.loads(gzip.decompress(config_frame[8:]))
-    assert config["audio"] == {"format": "pcm", "codec": "raw", "rate": 16000, "bits": 16, "channel": 1}
+    assert config["audio"] == {
+        "format": "pcm",
+        "codec": "raw",
+        "rate": 16000,
+        "bits": 16,
+        "channel": 1,
+    }
     assert config["request"]["model_name"] == "bigmodel"
     # 末包 flags = 0010
-    assert captured["frames"][2][1] == (service_probe.MSG_AUDIO_ONLY << 4) | service_probe.FLAG_LAST_NO_SEQ
+    assert (
+        captured["frames"][2][1]
+        == (service_probe.MSG_AUDIO_ONLY << 4) | service_probe.FLAG_LAST_NO_SEQ
+    )
 
 
 def test_asr_connection_test_error_frame(tmp_path, monkeypatch):

@@ -104,9 +104,7 @@ class AsrStream:
         self._reader: asyncio.Task[None] = asyncio.create_task(self._read_loop())
 
     @classmethod
-    async def connect(
-        cls, record: dict[str, Any], *, open_timeout_s: float = 10.0
-    ) -> AsrStream:
+    async def connect(cls, record: dict[str, Any], *, open_timeout_s: float = 10.0) -> AsrStream:
         base = (record.get("baseUrl") or DEFAULT_ASR_BASE).strip().rstrip("/")
         variant = record.get("endpointVariant") or DEFAULT_VARIANT
         path = f"/api/v3/sauc/{variant}"

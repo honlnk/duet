@@ -19,7 +19,12 @@ from PIL import Image
 from duet_langgraph.ai import image as image_client
 from duet_langgraph.store import image_ops, materials
 
-RECORD = {"category": "image", "baseUrl": "https://fake.ark", "apiKey": "ark-key", "model": "doubao-seedream-5-5-261028"}
+RECORD = {
+    "category": "image",
+    "baseUrl": "https://fake.ark",
+    "apiKey": "ark-key",
+    "model": "doubao-seedream-5-5-261028",
+}
 
 
 def _png(width: int = 100, height: int = 150, rgba: bool = True) -> bytes:
@@ -43,10 +48,15 @@ def test_image_generates_png_from_b64():
         seen["url"] = str(request.url)
         seen["auth"] = request.headers.get("Authorization")
         seen["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(_png()).decode(), "size": "1024x1536"}]})
+        return httpx.Response(
+            200,
+            json={"data": [{"b64_json": base64.b64encode(_png()).decode(), "size": "1024x1536"}]},
+        )
 
     raw, meta = asyncio.run(
-        image_client.generate(RECORD, "一只猫", size="1024x1536", transparent=True, transport=_transport(handler))
+        image_client.generate(
+            RECORD, "一只猫", size="1024x1536", transparent=True, transport=_transport(handler)
+        )
     )
     assert raw[:8] == b"\x89PNG\r\n\x1a\n"
     assert meta["model"] == "doubao-seedream-5-5-261028"
@@ -95,11 +105,14 @@ def test_image_transport_retry_once():
 
 def test_image_empty_prompt_rejected():
     with pytest.raises(image_client.ImageError, match="为空"):
-        asyncio.run(image_client.generate(RECORD, " ", transport=_transport(lambda r: httpx.Response(200))))
+        asyncio.run(
+            image_client.generate(RECORD, " ", transport=_transport(lambda r: httpx.Response(200)))
+        )
 
 
 def test_image_url_fallback_not_accepted():
     """上游只回 url 不回 b64 时报可读错误（链接 24 小时失效，不依赖）。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"data": [{"url": "https://tmp.example/a.png"}]})
 
@@ -153,7 +166,13 @@ def materials_env(tmp_path, monkeypatch):
     for i in range(2):
         (builtin / f"portrait-{i}.png").write_bytes(_png(10 + i, 15 + i))
     manifest = [
-        {"id": f"portrait-{i}", "name": f"立绘{i}", "kind": "portrait", "file": f"portrait-{i}.png", "origin": "builtin"}
+        {
+            "id": f"portrait-{i}",
+            "name": f"立绘{i}",
+            "kind": "portrait",
+            "file": f"portrait-{i}.png",
+            "origin": "builtin",
+        }
         for i in range(2)
     ]
     (builtin / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -186,7 +205,11 @@ def test_seed_is_idempotent_and_never_overwrites(materials_env):
 
 def test_save_generated_records_prompt_and_model(materials_env):
     entry = materials.save_generated(
-        kind="portrait", name="现场生成的立绘", data=_png(), prompt="一只猫的立绘", model="doubao-seedream-5-5-261028"
+        kind="portrait",
+        name="现场生成的立绘",
+        data=_png(),
+        prompt="一只猫的立绘",
+        model="doubao-seedream-5-5-261028",
     )
     assert entry["origin"] == "generated"
     found = materials.get_material(entry["id"])

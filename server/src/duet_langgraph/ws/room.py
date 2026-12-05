@@ -1,0 +1,915 @@
+"""房间服务（计划 5.2 / 11.2，阶段 5）：对局流水线 + WebSocket 房间通道。
+
+- 单一 WebSocket 通道：控制、展示信号、指挥家事件全部走这里（T-5）。
+- 流水线：AI 生成 → 截断暂存（最多一条）→ 展示开始时提交（扣额度/事件/记忆）
+  → 展示期间预生成下一位（只预生成一条，不抢占）。
+- 断线：15 秒没有展示信号自动暂停（原因 viewer_lost）；回来发 join 拿快照续播。
+- 服务重启：running 对局由 games 库恢复为暂停；暂存丢弃；从句边界续播不重复扣额度。
+- 主持回合：开场/阶段完成时触发指挥家回合（同一循环骨架 + 主持工具子集），
+  失败重试一次，仍失败走模板公告；裁决阶段自动触发指挥家提案 → 待确认卡片。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import uuid
+from typing import Any
+
+from fastapi import WebSocket, WebSocketDisconnect
+
+from ..ai import speaker
+from ..ai.speaker import SpeechError
+from ..engine.core import EngineError, GameEngine, GameEvent, truncate_to_quota
+from ..memory.store import MemoryStore
+from ..store import games as game_store
+from ..store import library as library_store
+from ..store import providers as provider_store
+
+logger = logging.getLogger(__name__)
+
+VIEWER_LOST_TIMEOUT_S = 15.0
+
+
+def default_provider() -> dict[str, Any] | None:
+    """指挥家与辩手默认使用默认文字连接（Q-14 / 13.1）。"""
+    try:
+        provider = provider_store.get_default_provider()
+        return provider.model_dump() if provider else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# ----------------------------- LLM 调用（openai 兼容最小实现） -----------------------------
+
+
+async def llm_call(
+    provider: dict[str, Any],
+    messages: list[dict[str, str]],
+    temperature: float,
+    max_tokens: int,
+    thinking: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """默认文字连接的最小调用（openai 兼容；阶段 9 换成完整模型构造）。
+
+    思考模型（如 deepseek 系列）在 max_tokens 吃紧时会先推理——这里按方舟
+    参数显式关闭思考（发言/主持不需要推理链）。
+    """
+    import httpx
+
+    base = str(provider.get("base_url", "")).rstrip("/")
+    body: dict[str, Any] = {
+        "model": provider.get("model", ""),
+        "messages": messages,
+        "temperature": temperature,
+        # 思考模型（deepseek 系）推理会吃掉输出预算，下限拉到 2048（阶段 4 真测结论）
+        "max_tokens": max(max_tokens, 2048),
+    }
+    thinking_config = provider.get("thinking_config")
+    if thinking == "off" or thinking_config is None:
+        body["chat_template_kwargs"] = {"thinking": False}
+    async with httpx.AsyncClient(timeout=60) as client:
+        resp = await client.post(
+            f"{base}/chat/completions",
+            headers={"Authorization": f"Bearer {provider.get('api_key', '')}"},
+            json=body,
+        )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"文字模型上游 {resp.status_code}: {resp.text[:200]}")
+    data = resp.json()
+    choice = (data.get("choices") or [{}])[0]
+    message = choice.get("message") or {}
+    text = message.get("content") or ""
+    if not text.strip():
+        finish = choice.get("finish_reason")
+        has_reasoning = bool(message.get("reasoning_content"))
+        raise RuntimeError(
+            f"文字模型返回空输出（finish_reason={finish}, reasoning={has_reasoning}）"
+        )
+    usage = data.get("usage") or {}
+    return text, {"input_tokens": int(usage.get("prompt_tokens") or 0)}
+
+
+def _default_llm():
+    provider = default_provider()
+    if provider is None:
+        raise RuntimeError("没有配置默认文字连接")
+    return lambda messages, temperature, max_tokens, thinking="off": llm_call(
+        provider, messages, temperature, max_tokens, "off"
+    )
+
+
+# ----------------------------- 房间会话 -----------------------------
+
+
+class RoomSession:
+    """一场对局的房间：引擎 + 记忆 + 流水线 + 连接集合。"""
+
+    def __init__(self, game_id: str, engine: GameEngine, memory: MemoryStore) -> None:
+        self.game_id = game_id
+        self.engine = engine
+        self.memory = memory
+        self.topic = ""
+        self.hub: RoomHub | None = None
+        self.connections: set[WebSocket] = set()
+        # 流水线状态
+        self.staged: dict[str, Any] | None = None  # {role_id, text}
+        self.generate_task: asyncio.Task[None] | None = None
+        self.displaying: dict[str, Any] | None = None  # {role_id, text, committed, boundary}
+        self.displaying_committed = False
+        # 断线计时
+        self.disconnect_timer: asyncio.TimerHandle | None = None
+        # 运行锁：流水线推进互斥
+        self.flow_lock = asyncio.Lock()
+
+    # ---------- 广播 ----------
+
+    async def broadcast(self, message: dict[str, Any]) -> None:
+        data = json.dumps(message, ensure_ascii=False)
+        for ws in list(self.connections):
+            try:
+                await ws.send_text(data)
+            except Exception:  # noqa: BLE001 - 单连接失败不影响其他
+                self.connections.discard(ws)
+
+    async def broadcast_events(self, events: list[GameEvent]) -> None:
+        for e in events:
+            await self.broadcast({"type": "event", "event": e.to_dict(), "gameId": self.game_id})
+
+    # ---------- 持久化 ----------
+
+    def persist(self, new_events: list[GameEvent] | None = None) -> None:
+        snap = self.engine.snapshot()
+        game_store.save_game(
+            game_id=self.game_id,
+            name=self.rules_game_name(),
+            rules_package_id=self.engine.rules.game.id,
+            preset=self.preset_name,
+            status=self.engine.status,
+            pause_reason=self.engine.pause_reason,
+            stage_id=self.engine.stage().id if self.engine.stage() else None,
+            actor=self.engine.actor,
+            winner=self.engine.winner,
+            ended_reason=self.engine.ended_reason,
+            rules_json=self.rules_json,
+            snapshot_json=json.dumps(_snapshot_to_dict(snap), ensure_ascii=False),
+        )
+        if new_events:
+            game_store.save_events(self.game_id, [e.to_dict() for e in new_events])
+
+    preset_name = ""
+    rules_json = "{}"
+
+    def rules_game_name(self) -> str:
+        # 预设名通常已含玩法名（如「四对四辩论 · 演示速战」），避免拼接出重复词
+        if self.preset_name:
+            return self.preset_name
+        return f"{self.engine.rules.game.name} · {self.engine.rules.game.id}"
+
+
+def _snapshot_to_dict(snap) -> dict[str, Any]:
+    return {
+        "status": snap.status,
+        "pause_reason": snap.pause_reason,
+        "stage_index": snap.stage_index,
+        "actor_pos": snap.actor_pos,
+        "waiting_hosting": snap.waiting_hosting,
+        "host_kind": snap.host_kind,
+        "quota": snap.quota,
+        "completed_actions": snap.completed_actions,
+        "cross_n": snap.cross_n,
+        "actor": snap.actor,
+        "next_choice": snap.next_choice,
+        "control": snap.control,
+        "verdict": snap.verdict,
+        "ended_reason": snap.ended_reason,
+        "winner": snap.winner,
+        "events": [e.to_dict() for e in snap.events],
+    }
+
+
+def _engine_from_snapshot(rules, snap_dict: dict[str, Any]) -> GameEngine:
+    from dataclasses import fields as dc_fields
+
+    from ..engine.core import EngineSnapshot, GameEvent
+
+    snap = EngineSnapshot()
+    known = {f.name for f in dc_fields(EngineSnapshot)}
+    for key, value in snap_dict.items():
+        if key not in known:
+            continue
+        if key == "events":
+            snap.events = [GameEvent(**e) for e in value]
+        else:
+            setattr(snap, key, value)
+    engine = GameEngine(rules)
+    engine.restore(snap)
+    return engine
+
+
+# ----------------------------- 房间中心 -----------------------------
+
+
+class RoomHub:
+    """全部活跃房间。FastAPI lifespan 持有一个实例。"""
+
+    def __init__(self) -> None:
+        self.sessions: dict[str, RoomSession] = {}
+
+    # ---------- 对局创建 / 恢复 ----------
+
+    def create_game(self, preset_id: str, topic: str | None = None, name: str | None = None) -> str:
+        preset = library_store.get_preset(preset_id)
+        if preset is None:
+            raise ValueError(f"玩法预设不存在：{preset_id}")
+        from ..engine.model import parse_rule_package
+
+        rules = parse_rule_package(preset["rulesPackage"])
+        engine = GameEngine(rules)
+        memory = MemoryStore()
+        _wire_memory(memory, engine)
+        game_id = f"game-{uuid.uuid4().hex[:12]}"
+        session = RoomSession(game_id, engine, memory)
+        session.preset_name = preset["name"]
+        session.topic = str(preset.get("topic", ""))
+        session.rules_json = json.dumps(preset["rulesPackage"], ensure_ascii=False)
+        _attach_hub(self, session)
+        self.sessions[game_id] = session
+        session.persist()
+        # 新建对局自动成为当前对局（5.9）
+        game_store.set_current(game_id)
+        return game_id
+
+    def rematch(self, game_id: str) -> str:
+        old = game_store.load_game(game_id)
+        if old is None:
+            raise ValueError("原对局不存在")
+        return self.create_game_from_rules(
+            json.loads(old["rules_json"]),
+            name=old["name"],
+            preset=old["preset"],
+        )
+
+    def create_game_from_rules(
+        self, rules_data: dict[str, Any], *, name: str, preset: str = ""
+    ) -> str:
+        from ..engine.model import parse_rule_package
+
+        rules = parse_rule_package(rules_data)
+        engine = GameEngine(rules)
+        memory = MemoryStore()
+        _wire_memory(memory, engine)
+        game_id = f"game-{uuid.uuid4().hex[:12]}"
+        session = RoomSession(game_id, engine, memory)
+        session.preset_name = preset
+        session.rules_json = json.dumps(rules_data, ensure_ascii=False)
+        _attach_hub(self, session)
+        self.sessions[game_id] = session
+        session.persist()
+        game_store.set_current(game_id)
+        return game_id
+
+    def get_session(self, game_id: str) -> RoomSession | None:
+        session = self.sessions.get(game_id)
+        if session is not None:
+            return session
+        # 从库里恢复
+        row = game_store.load_game(game_id)
+        if row is None:
+            return None
+        from ..engine.model import parse_rule_package
+
+        rules = parse_rule_package(json.loads(row["rules_json"]))
+        snap_dict = json.loads(row["snapshot_json"])
+        engine = _engine_from_snapshot(rules, snap_dict)
+        memory = MemoryStore()
+        _wire_memory(memory, engine)
+        # 从事件流重建记忆（重启后记忆随之重建；摘要阶段 4 的压缩在快照里不携带，
+        # 事件完整重建口径一致）
+        session = RoomSession(game_id, engine, memory)
+        session.preset_name = row["preset"]
+        session.rules_json = row["rules_json"]
+        _attach_hub(self, session)
+        self.sessions[game_id] = session
+        return session
+
+    def switch_current(self, game_id: str) -> None:
+        """切走当前对局时，正在进行的原对局自动暂停（5.9）。"""
+        old_id = game_store.get_current_game_id()
+        if old_id and old_id != game_id:
+            old = self.get_session(old_id)
+            if old and old.engine.status == "running":
+                old.engine.pause("user")
+                old.persist([e for e in old.engine.events[-1:]])
+        game_store.set_current(game_id)
+
+
+def _wire_memory(memory: MemoryStore, engine: GameEngine) -> None:
+    roles = [(r.id, r.name, r.faction) for r in engine.rules.roles]
+    memory.set_audience(
+        [rid for rid, _n, _f in roles],
+        name_of=lambda rid: next((n for i, n, _f in roles if i == rid), rid),
+        faction_of=lambda rid: next((f for i, _n, f in roles if i == rid), ""),
+    )
+
+
+# ----------------------------- 流水线 -----------------------------
+
+
+async def run_hosting_turn(session: RoomSession, kind: str, extra_note: str = "") -> str | None:
+    """主持回合（计划 5.3）：指挥家产出主持发言；失败重试一次后返回 None 走模板。"""
+    engine = session.engine
+    stage = engine.stage()
+    topic = session.topic
+    sides = "、".join(f.name for f in engine.rules.factions)
+    if kind == "opening":
+        task = f"比赛即将开始。请致开场主持词，介绍辩题「{topic}」与对阵双方（{sides}）。"
+    elif kind == "verdict_announce":
+        winner = engine.winner or ""
+        winner_name = next((f.name for f in engine.rules.factions if f.id == winner), winner)
+        task = f"请致一句简短的宣布词：本场胜方是{winner_name}。感谢双方辩手。"
+    else:
+        prompt = stage.host_prompt if stage else ""
+        task = f"阶段完成。请致一句简短的主持词完成过渡。{prompt}"
+    if extra_note:
+        task += f"（注意：{extra_note}）"
+
+    llm = _default_llm()
+    system = (
+        "你是这场辩论赛的主持人（指挥家）。只负责主持与裁决，不参赛。"
+        "主持词要简短、口语化、一次说完，不要使用任何格式符号。"
+    )
+    for attempt in range(2):
+        try:
+            text, _usage = await llm(
+                [{"role": "system", "content": system}, {"role": "user", "content": task}],
+                0.7,
+                256,
+                "off",
+            )
+            if text.strip():
+                return text.strip()
+        except Exception as e:  # noqa: BLE001 - 重试一次后走模板
+            logger.warning("[room] 主持回合第 %d 次失败：%s", attempt + 1, e)
+    return None
+
+
+async def propose_verdict_with_llm(
+    session: RoomSession, user_note: str = ""
+) -> tuple[str, str] | None:
+    """裁决阶段：指挥家阅读完整对局提出裁决（胜方与理由）。失败返回 None。"""
+    engine = session.engine
+    transcript = "\n".join(
+        f"{e.source}：{e.payload.get('text', '')}" for e in engine.events if e.type == "speech"
+    )
+    factions = {f.id: f.name for f in engine.rules.factions}
+    llm = _default_llm()
+    system = (
+        f"你是辩论赛主持人，现在要做最终裁决。可用阵营：{factions}。"
+        '请阅读完整对局记录，输出 JSON：{"winner": "阵营id", "reason": "裁决理由（100字内）"}。'
+        "只输出 JSON。"
+    )
+    note = f"\n用户对上次裁决的意见：{user_note}" if user_note else ""
+    for attempt in range(2):
+        try:
+            text, _usage = await llm(
+                [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": f"对局记录：\n{transcript}{note}"},
+                ],
+                0.3,
+                512,
+                "off",
+            )
+            data = json.loads(text.strip().strip("`").removeprefix("json").strip())
+            winner = str(data.get("winner", ""))
+            reason = str(data.get("reason", ""))
+            if winner in factions and reason:
+                return winner, reason
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[room] 裁决提案第 %d 次失败：%s", attempt + 1, e)
+    return None
+
+
+#: 全局唯一房间中心（HTTP 路由与 WebSocket 端点共用）
+hub = RoomHub()
+
+
+def snapshot_for_route(session: RoomSession) -> dict[str, Any]:
+    """HTTP 详情路由的实时数据（复用快照载荷）。"""
+    payload = _snapshot_payload(session)
+    payload["name"] = session.rules_game_name()
+    return payload
+
+
+def build_brief(session: RoomSession, role_id: str) -> speaker.RoleBrief:
+    engine = session.engine
+    role = engine.role(role_id)
+    preset_char = library_store.get_character(
+        next(
+            (c["id"] for c in library_store.list_characters() if c.get("slot") == role_id),
+            "",
+        )
+    )
+    style = (preset_char or {}).get("style", "")
+    return speaker.RoleBrief(
+        role_id=role_id,
+        name=role.name,
+        faction=role.faction,
+        duty=role.duty,
+        style=style,
+        topic=session.topic,
+        stage_name=engine.stage().name if engine.stage() else "",
+        stage_task=_stage_task(engine),
+        allowed_chars=engine.allowed_chars_for(role_id),
+        quota_left_sec=engine.quota_left(role_id),
+    )
+
+
+def _stage_task(engine: GameEngine) -> str:
+    stage_id = engine.stage().id if engine.stage() else ""
+    return {
+        "opening": "完成开篇立论：亮明本方立场并给出主要论据",
+        "cross": "攻辩质询：向对方质询或回应质询",
+        "free": "自由辩论：反驳对方、巩固本方立场",
+        "summary": "总结陈词：收束本方立场，回应全场交锋",
+    }.get(stage_id, "按规则发言")
+
+
+async def generate_for_actor(session: RoomSession, role_id: str) -> None:
+    """生成当前 AI 行动者的发言并暂存（截断到允许字数）。"""
+    engine = session.engine
+    llm = _default_llm()
+    brief = build_brief(session, role_id)
+    text, usage = await speaker.generate_speech(
+        llm=llm,
+        brief=brief,
+        rules_name=engine.rules.game.name,
+        history=session.memory.context_messages(role_id),
+    )
+    quota = engine.allowed_chars_for(role_id)
+    shown = truncate_to_quota(text, quota)
+    session.staged = {"role_id": role_id, "text": shown, "truncated": len(shown) < len(text)}
+    session.memory.record_usage(role_id, speaker.parse_usage(usage))
+
+
+# ----------------------------- WebSocket 端点 -----------------------------
+
+
+async def room_websocket(websocket: WebSocket, game_id: str) -> None:
+    """房间通道端点：/ws/room/{game_id}（使用模块级 hub 单例）。"""
+    session = hub.get_session(game_id)
+    if session is None:
+        await websocket.close(code=4404)
+        return
+    await websocket.accept()
+    session.connections.add(websocket)
+    _cancel_disconnect_timer(session)
+    try:
+        # 加入即发快照（计划 11.2 / 5.8：断线回来拿完整快照续播）
+        await websocket.send_text(
+            json.dumps({"type": "snapshot", **_snapshot_payload(session)}, ensure_ascii=False)
+        )
+        # 运行中且流水线空闲（快照无展示）时推进一步：重启恢复/掉线期间
+        # 可能漏掉生成触发，进场即续播
+        if (
+            session.engine.status == "running"
+            and session.displaying is None
+            and not session.engine.waiting_hosting
+        ):
+            await _advance_pipeline(session)
+        while True:
+            raw = await websocket.receive_text()
+            message = json.loads(raw)
+            await _handle_message(hub, session, websocket, message)
+    except WebSocketDisconnect:
+        session.connections.discard(websocket)
+        _arm_disconnect_timer(session, hub)
+    except Exception as e:  # noqa: BLE001
+        logger.exception("[room] 房间异常：%s", e)
+        session.connections.discard(websocket)
+        _arm_disconnect_timer(session, hub)
+
+
+def _cancel_disconnect_timer(session: RoomSession) -> None:
+    if session.disconnect_timer is not None:
+        session.disconnect_timer.cancel()
+        session.disconnect_timer = None
+
+
+def _arm_disconnect_timer(session: RoomSession, hub: RoomHub) -> None:
+    """观看端断开 15 秒自动暂停（Q-7）。"""
+    if session.connections:
+        return
+    loop = asyncio.get_event_loop()
+
+    def _pause() -> None:
+        if session.connections or session.engine.status != "running":
+            return
+        session.engine.pause("viewer_lost")
+        session.persist([session.engine.events[-1]])
+
+    session.disconnect_timer = loop.call_later(VIEWER_LOST_TIMEOUT_S, _pause)
+
+
+def _snapshot_payload(session: RoomSession) -> dict[str, Any]:
+    engine = session.engine
+    displaying = None
+    if session.displaying:
+        displaying = {
+            "roleId": session.displaying["role_id"],
+            "text": session.displaying["text"],
+            "committed": session.displaying_committed,
+            "resumeFrom": session.displaying.get("boundary", 0),
+        }
+    # 暂停保留行动权：快照仍指出恢复后的行动者（引擎语义保持"暂停不产出行动者"）
+    actor = engine.current_actor()
+    if actor is None and engine.status == "paused" and not engine.waiting_hosting:
+        actor = engine.actor
+    return {
+        "gameId": session.game_id,
+        "status": engine.status,
+        "pauseReason": engine.pause_reason,
+        "stage": {
+            "id": engine.stage().id,
+            "name": engine.stage().name,
+        }
+        if engine.stage()
+        else None,
+        "actor": actor,
+        "controller": engine.controller_of_actor(),
+        "quota": {k: round(v, 1) for k, v in engine.quota.items()},
+        "waitingHosting": engine.waiting_hosting,
+        "hostKind": engine.host_kind,
+        "verdict": dict(
+            winner=engine.verdict.winner,
+            reason=engine.verdict.reason,
+            status=engine.verdict.status,
+        )
+        if engine.verdict
+        else None,
+        "winner": engine.winner,
+        "displaying": displaying,
+        "staged": session.staged,
+        "control": dict(engine.control),
+        "statistics": engine.statistics() if engine.status == "ended" else None,
+        "events": [e.to_dict() for e in engine.events],
+        "pending": game_store.list_open_pendings(session.game_id),
+        "topic": session.topic,
+        "roles": [
+            {"id": r.id, "name": r.name, "faction": r.faction, "duty": r.duty}
+            for r in engine.rules.roles
+        ],
+        "factions": [{"id": f.id, "name": f.name} for f in engine.rules.factions],
+        "gameName": engine.rules.game.name,
+        "presetName": session.preset_name,
+    }
+
+
+async def _handle_message(
+    hub: RoomHub, session: RoomSession, websocket: WebSocket, message: dict[str, Any]
+) -> None:
+    mtype = message.get("type")
+    engine = session.engine
+    try:
+        if mtype == "start":
+            await _cmd_start(hub, session)
+        elif mtype == "pause":
+            if engine.status == "running":
+                event = engine.pause("user")
+                session.persist([event])
+                await session.broadcast(
+                    {"type": "event", "event": event.to_dict(), "gameId": session.game_id}
+                )
+                await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+        elif mtype == "resume":
+            await _cmd_resume(session)
+        elif mtype == "takeover":
+            events = engine.take_over(str(message.get("roleId", "")))
+            session.persist(events)
+            for e in events:
+                await session.broadcast(
+                    {"type": "event", "event": e.to_dict(), "gameId": session.game_id}
+                )
+            await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+        elif mtype == "release":
+            events = engine.release(str(message.get("roleId", "")))
+            session.persist(events)
+            for e in events:
+                await session.broadcast(
+                    {"type": "event", "event": e.to_dict(), "gameId": session.game_id}
+                )
+        elif mtype == "submit_speech":
+            await _cmd_submit_speech(session, message)
+        elif mtype == "assign_next":
+            event = engine.set_next_choice(str(message.get("roleId", "")))
+            session.persist([event])
+            await session.broadcast(
+                {"type": "event", "event": event.to_dict(), "gameId": session.game_id}
+            )
+        elif mtype == "display_started":
+            await _cmd_display_started(session)
+        elif mtype == "display_progress":
+            if session.displaying is not None:
+                session.displaying["boundary"] = int(message.get("sentenceIndex", 0))
+        elif mtype == "display_ended":
+            await _cmd_display_ended(session)
+        elif mtype == "conductor_chat":
+            await _cmd_conductor_chat(session, str(message.get("text", "")))
+        elif mtype == "resolve_pending":
+            await _cmd_resolve_pending(session, message)
+        else:
+            await websocket.send_text(
+                json.dumps(
+                    {"type": "error", "detail": f"未知消息类型：{mtype}"}, ensure_ascii=False
+                )
+            )
+    except EngineError as e:
+        await websocket.send_text(
+            json.dumps({"type": "error", "detail": str(e)}, ensure_ascii=False)
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.exception("[room] 消息处理失败：%s", e)
+        await websocket.send_text(
+            json.dumps({"type": "error", "detail": str(e)}, ensure_ascii=False)
+        )
+
+
+async def _cmd_start(hub: RoomHub, session: RoomSession) -> None:
+    engine = session.engine
+    hub.switch_current(session.game_id)
+    events = engine.start()
+    session.persist(events)
+    await session.broadcast_events(events)
+    await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+    await _run_hosting(session, "opening")
+
+
+async def _cmd_resume(session: RoomSession) -> None:
+    engine = session.engine
+    if engine.status != "paused":
+        return
+    event = engine.resume()
+    session.persist([event])
+    await session.broadcast({"type": "event", "event": event.to_dict(), "gameId": session.game_id})
+    await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+    # 恢复流水线：等待主持则跑主持，否则推进生成/展示
+    await _advance_pipeline(session)
+
+
+async def _run_hosting(session: RoomSession, kind: str) -> None:
+    """跑一次主持回合：LLM 产出 → host_complete；失败走模板。"""
+    session.persist()
+    announcement = await run_hosting_turn(session, kind)
+    events = session.engine.host_complete(
+        announcement, error=None if announcement else "主持回合失败"
+    )
+    session.persist(events)
+    await session.broadcast_events(events)
+    await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+    # 主持发言进入角色记忆（计划 5.3：正式事件）
+    session.memory.commit_events([e for e in events if e.type == "host_message"])
+    await _advance_pipeline(session)
+
+
+async def _advance_pipeline(session: RoomSession) -> None:
+    """推进流水线：主持回合 → 裁决提案 → AI 行动者生成；用户当值等待。"""
+    engine = session.engine
+    if engine.status != "running":
+        return
+    if engine.waiting_hosting:
+        # 阶段收尾：就地跑主持回合（host_complete 后递归推进下一阶段）
+        await _run_hosting(session, engine.host_kind or "stage_end")
+        return
+    if engine.stage() and engine.stage().action.kind == "conductor":
+        await _trigger_verdict(session)
+        return
+    actor = engine.current_actor()
+    if actor is None:
+        return
+    if engine.controller_of_actor() == "user":
+        # 用户当值：等待用户发言（页面按 snapshot.actor 提示）
+        await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+        return
+    async with session.flow_lock:
+        if session.staged is not None or session.generate_task is not None:
+            return
+        session.generate_task = asyncio.create_task(_generate_task(session, actor))
+
+
+async def _generate_task(session: RoomSession, role_id: str) -> None:
+    try:
+        await generate_for_actor(session, role_id)
+        await session.broadcast(
+            {"type": "next_ready", "roleId": role_id, "gameId": session.game_id}
+        )
+        if session.displaying is None:
+            await _show_staged(session)
+    except SpeechError as e:
+        # 三次失败：暂停并保留行动权（计划 5.10）
+        event = session.engine.pause("error")
+        session.persist([event])
+        await session.broadcast_events([event])
+        await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+        await session.broadcast({"type": "error", "detail": str(e), "gameId": session.game_id})
+    finally:
+        session.generate_task = None
+
+
+async def _show_staged(session: RoomSession) -> None:
+    """把暂存内容推给页面展示（等待 display_started 提交）。"""
+    if session.staged is None or session.displaying is not None:
+        return
+    staged = session.staged
+    session.displaying = {"role_id": staged["role_id"], "text": staged["text"], "boundary": 0}
+    session.displaying_committed = False
+    await session.broadcast(
+        {
+            "type": "display_command",
+            "roleId": staged["role_id"],
+            "text": staged["text"],
+            "resumeFrom": 0,
+            "gameId": session.game_id,
+        }
+    )
+
+
+async def _cmd_display_started(session: RoomSession) -> None:
+    """展示开始 = 提交点（计划 5.2.4）。"""
+    if session.displaying is None or session.displaying_committed:
+        return
+    displaying = session.displaying
+    if session.staged is None or session.staged["role_id"] != displaying["role_id"]:
+        return  # 重启恢复的展示：已提交过，不重复扣额度
+    events = session.engine.submit_speech(displaying["text"])
+    session.displaying_committed = True
+    session.staged = None
+    session.persist(events)
+    await session.broadcast_events(events)
+    session.memory.commit_events(events)
+    await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+    await _pregenerate_next(session)
+
+
+async def _pregenerate_next(session: RoomSession) -> None:
+    """展示期间预生成再下一位（只预生成一条；用户当值不预生成）。"""
+    engine = session.engine
+    if engine.status != "running" or engine.waiting_hosting:
+        return
+    actor = engine.current_actor()
+    if actor is None or engine.controller_of_actor() == "user":
+        return
+    if session.staged is not None or session.generate_task is not None:
+        return  # 下一条不抢占
+    session.generate_task = asyncio.create_task(_generate_task(session, actor))
+
+
+async def _cmd_display_ended(session: RoomSession) -> None:
+    session.displaying = None
+    session.displaying_committed = False
+    await _advance_pipeline(session)
+    if session.staged is not None and session.displaying is None:
+        await _show_staged(session)
+
+
+async def _cmd_submit_speech(session: RoomSession, message: dict[str, Any]) -> None:
+    """用户以角色身份提交发言（文字接管 / 用户当值）。"""
+    engine = session.engine
+    text = str(message.get("text", "")).strip()
+    if not text:
+        return
+    next_choice = message.get("nextChoice") or None
+    events = engine.submit_speech(text, next_choice=next_choice)
+    session.persist(events)
+    await session.broadcast_events(events)
+    session.memory.commit_events(events)
+    await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+    await _advance_pipeline(session)
+
+
+async def _trigger_verdict(session: RoomSession) -> None:
+    """裁决阶段：指挥家提案（重试内建）→ 待确认卡片。"""
+    engine = session.engine
+    if engine.verdict and engine.verdict.status == "proposed":
+        return  # 已有待确认
+    result = await propose_verdict_with_llm(session)
+    if result is None:
+        # 裁决失败：对局暂停等待用户（计划 5.4：无系统代判）
+        event = engine.pause("error")
+        session.persist([event])
+        await session.broadcast_events([event])
+        await session.broadcast(
+            {"type": "error", "detail": "裁决生成失败，请让指挥家重试", "gameId": session.game_id}
+        )
+        return
+    winner, reason = result
+    event = engine.propose_verdict(winner, reason)
+    pending_id = f"pending-{uuid.uuid4().hex[:12]}"
+    game_store.save_pending(
+        pending_id,
+        session.game_id,
+        "verdict",
+        {"winner": winner, "reason": reason},
+    )
+    session.persist([event])
+    await session.broadcast_events([event])
+    await session.broadcast(
+        {
+            "type": "conductor_event",
+            "kind": "pending",
+            "pending": {
+                "id": pending_id,
+                "kind": "verdict",
+                "payload": {"winner": winner, "reason": reason},
+            },
+            "gameId": session.game_id,
+        }
+    )
+
+
+async def _cmd_resolve_pending(session: RoomSession, message: dict[str, Any]) -> None:
+    engine = session.engine
+    approved = bool(message.get("approved"))
+    note = str(message.get("note") or "")
+    game_store.resolve_pending(str(message.get("pendingId", "")), "resolved", note or None)
+    events = engine.resolve_verdict(approved, note)
+    session.persist(events)
+    await session.broadcast_events(events)
+    if approved:
+        # 同意 → 主持宣布 → 结束（计划 5.4）
+        announcement = await run_hosting_turn(session, "verdict_announce") or (
+            f"经过激烈交锋，本场比辩论的胜方是：{engine.verdict.winner}。"
+        )
+        events2 = engine.declare_result(announcement)
+        session.persist(events2)
+        await session.broadcast_events(events2)
+    else:
+        # 不同意 → 带意见重新裁决
+        await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+        result = await propose_verdict_with_llm(session, user_note=note)
+        if result is not None:
+            winner, reason = result
+            event = engine.propose_verdict(winner, reason)
+            pending_id = f"pending-{uuid.uuid4().hex[:12]}"
+            game_store.save_pending(
+                pending_id, session.game_id, "verdict", {"winner": winner, "reason": reason}
+            )
+            session.persist([event])
+            await session.broadcast_events([event])
+            await session.broadcast(
+                {
+                    "type": "conductor_event",
+                    "kind": "pending",
+                    "pending": {
+                        "id": pending_id,
+                        "kind": "verdict",
+                        "payload": {"winner": winner, "reason": reason},
+                    },
+                    "gameId": session.game_id,
+                }
+            )
+    await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+
+
+async def _cmd_conductor_chat(session: RoomSession, text: str) -> None:
+    """指挥家对话通道（阶段 5 子集）：只读查询 + 主持职责说明。"""
+    if not text.strip():
+        return
+    game_store.append_conductor_chat("user", text, session.game_id)
+    await session.broadcast(
+        {"type": "conductor_event", "kind": "user_message", "text": text, "gameId": session.game_id}
+    )
+    engine = session.engine
+    stats = engine.statistics()
+    context = (
+        f"当前对局：{engine.rules.game.name}（{session.preset_name}），状态 {engine.status}，"
+        f"阶段 {engine.stage().name if engine.stage() else '未开始'}，"
+        f"已发言 {sum(v['count'] for v in stats['roles'].values())} 句。"
+    )
+    llm = _default_llm()
+    system = (
+        "你是辩论赛的主持人（指挥家），回答用户的提问。你只主持与裁决，不参赛。"
+        "可以用一句到三句话回答。"
+    )
+    try:
+        reply, _usage = await llm(
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": f"{context}\n用户说：{text}"},
+            ],
+            0.7,
+            256,
+            "off",
+        )
+    except Exception as e:  # noqa: BLE001
+        reply = f"（指挥家暂时联系不上：{e}）"
+    game_store.append_conductor_chat("conductor", reply, session.game_id)
+    await session.broadcast(
+        {"type": "conductor_event", "kind": "reply", "text": reply, "gameId": session.game_id}
+    )
+
+
+# RoomSession.hub 反向引用（resume 路径找 hub）
+def _attach_hub(hub: RoomHub, session: RoomSession) -> None:
+    session.hub = hub  # type: ignore[attr-defined]

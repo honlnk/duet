@@ -5,7 +5,11 @@
  */
 import type {
   ApiProtocol,
+  CharacterPreset,
+  ConductorChat,
   ConnectionTestResult,
+  GameListItem,
+  GamePreset,
   ExchangeRatesResponse,
   ModelsResponse,
   PricingResponse,
@@ -169,4 +173,57 @@ export function previewVoice(
       body: JSON.stringify({ voiceId, ...(text ? { text } : {}) }),
     }
   )
+}
+
+/* --------------------------- 对局与角色库（阶段 5） --------------------------- */
+
+export interface GameCreated {
+  gameId: string
+}
+
+export function createGame(presetId: string): Promise<GameCreated> {
+  return request<GameCreated>('/api/games', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ presetId }),
+  })
+}
+
+export function rematchGame(gameId: string): Promise<GameCreated> {
+  return request<GameCreated>(`/api/games/${gameId}/rematch`, { method: 'POST' })
+}
+
+export function listGames(): Promise<{ games: GameListItem[] }> {
+  return request<{ games: GameListItem[] }>('/api/games')
+}
+
+export function deleteGame(gameId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/api/games/${gameId}`, { method: 'DELETE' })
+}
+
+export function getGameDetail(gameId: string): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(`/api/games/${gameId}`)
+}
+
+export function listLibraryCharacters(): Promise<{ characters: CharacterPreset[] }> {
+  return request<{ characters: CharacterPreset[] }>('/api/library/characters')
+}
+
+export function listLibraryPresets(): Promise<{ presets: GamePreset[] }> {
+  return request<{ presets: GamePreset[] }>('/api/library/presets')
+}
+
+export function getLibraryPreset(presetId: string): Promise<{ preset: GamePreset }> {
+  return request<{ preset: GamePreset }>(`/api/library/presets/${presetId}`)
+}
+
+export function listConductorChats(gameId?: string): Promise<{ chats: ConductorChat[] }> {
+  const qs = gameId ? `?gameId=${encodeURIComponent(gameId)}` : ''
+  return request<{ chats: ConductorChat[] }>(`/api/conductor/chats${qs}`)
+}
+
+/** 房间通道地址（T-5：唯一实时通道） */
+export function buildRoomWsUrl(gameId: string): string {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${proto}//${location.host}/ws/room/${encodeURIComponent(gameId)}`
 }

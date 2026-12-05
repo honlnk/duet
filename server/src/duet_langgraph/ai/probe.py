@@ -120,9 +120,7 @@ def _extract_default(protocol: ApiProtocol, tc: dict[str, Any] | None) -> str | 
     return v if isinstance(v, str) else None
 
 
-async def _anthropic_thinking_supported(
-    base_url: str, api_key: str, model: str
-) -> bool:
+async def _anthropic_thinking_supported(base_url: str, api_key: str, model: str) -> bool:
     url = f"{_trim_base_url(base_url)}/v1/models/{model}"
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT_S) as client:

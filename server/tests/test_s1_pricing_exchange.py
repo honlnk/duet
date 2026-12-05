@@ -7,9 +7,19 @@ from duet_langgraph.routes import exchange, pricing
 
 def test_pricing_match_and_shape(client, monkeypatch):
     fake = [
-        {"id": "deepseek/deepseek-v4-flash", "pricing": {"prompt": "0.00000027", "completion": "0.0000011", "input_cache_read": "0.00000007"}},
+        {
+            "id": "deepseek/deepseek-v4-flash",
+            "pricing": {
+                "prompt": "0.00000027",
+                "completion": "0.0000011",
+                "input_cache_read": "0.00000007",
+            },
+        },
         {"id": "deepseek/deepseek-v4-flash:free", "pricing": {"prompt": "0", "completion": "0"}},
-        {"id": "openai/o3-mini-2025-01-31", "pricing": {"prompt": "0.0000011", "completion": "0.0000044"}},
+        {
+            "id": "openai/o3-mini-2025-01-31",
+            "pricing": {"prompt": "0.0000011", "completion": "0.0000044"},
+        },
     ]
 
     async def fake_fetch():
@@ -23,8 +33,12 @@ def test_pricing_match_and_shape(client, monkeypatch):
     assert body["found"] is True
     assert body["matchedId"] == "deepseek/deepseek-v4-flash"
     assert set(body["pricing"].keys()) == {
-        "inputPerMTok", "outputPerMTok", "cacheHitPerMTok",
-        "cacheWritePerMTok", "hasCacheHit", "hasCacheWrite",
+        "inputPerMTok",
+        "outputPerMTok",
+        "cacheHitPerMTok",
+        "cacheWritePerMTok",
+        "hasCacheHit",
+        "hasCacheWrite",
     }
     assert body["pricing"]["inputPerMTok"] == 0.27
     assert body["pricing"]["hasCacheWrite"] is False

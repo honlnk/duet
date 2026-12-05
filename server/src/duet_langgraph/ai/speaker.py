@@ -60,8 +60,7 @@ def build_system_prompt(brief: RoleBrief, rules_name: str) -> str:
     if brief.orchestrations:
         parts.append("生效中的临时指示：" + "；".join(brief.orchestrations))
     parts.append(
-        "只输出要说的内容本身：不带自己的名字前缀、不带舞台指示或格式符号、"
-        "不超过允许字数。"
+        "只输出要说的内容本身：不带自己的名字前缀、不带舞台指示或格式符号、不超过允许字数。"
     )
     return "\n".join(parts)
 
@@ -103,9 +102,7 @@ async def generate_speech(
             return text, usage
         except Exception as e:  # noqa: BLE001 - 统一计数重试
             last_error = e
-            logger.warning(
-                "[speaker] %s 第 %d 次生成失败：%s", brief.role_id, attempt + 1, e
-            )
+            logger.warning("[speaker] %s 第 %d 次生成失败：%s", brief.role_id, attempt + 1, e)
             if attempt < MAX_ATTEMPTS - 1:
                 await asyncio.sleep(0)
     raise SpeechError(f"{brief.name} 连续 {MAX_ATTEMPTS} 次生成失败：{last_error}") from last_error

@@ -14,9 +14,7 @@ def make_client(tmp_path, monkeypatch, providers_payload=None):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     reset_config()
     if providers_payload is not None:
-        (tmp_path / "providers.json").write_text(
-            json.dumps(providers_payload), encoding="utf-8"
-        )
+        (tmp_path / "providers.json").write_text(json.dumps(providers_payload), encoding="utf-8")
     return TestClient(create_app())
 
 

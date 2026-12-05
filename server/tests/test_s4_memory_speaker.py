@@ -79,7 +79,9 @@ def test_faction_visibility_memory():
 
     data = builtin._base_package(builtin.STANDARD)
     data["stages"][0]["action"]["visibility"] = "faction"
-    rules = __import__("duet_langgraph.engine.model", fromlist=["parse_rule_package"]).parse_rule_package(data)
+    rules = __import__(
+        "duet_langgraph.engine.model", fromlist=["parse_rule_package"]
+    ).parse_rule_package(data)
     engine = GameEngine(rules)
     engine.start()
     engine.host_complete("开场。")
@@ -236,9 +238,7 @@ def test_retry_twice_then_success():
         return "第三次成功。", {"input_tokens": 50}
 
     text, usage = asyncio.run(
-        generate_speech(
-            llm=flaky, brief=make_brief("pro-1", "正一"), rules_name="辩论", history=[]
-        )
+        generate_speech(llm=flaky, brief=make_brief("pro-1", "正一"), rules_name="辩论", history=[])
     )
     assert text == "第三次成功。"
     assert attempts["n"] == 3
@@ -284,7 +284,11 @@ def test_three_failures_pause_game_and_keep_actor():
     engine.resume()
     assert engine.current_actor() == actor
     # 没有代写：事件流里没有这一句的发言事件
-    assert not [e for e in engine.events if e.type == "speech" and e.payload.get("text", "").startswith(("辩论", "抱歉", "我来替"))]
+    assert not [
+        e
+        for e in engine.events
+        if e.type == "speech" and e.payload.get("text", "").startswith(("辩论", "抱歉", "我来替"))
+    ]
 
 
 # ----------------------------- 验收 5：截断与空输出 -----------------------------

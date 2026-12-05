@@ -39,7 +39,7 @@ def _static_dir() -> Path:
 def _source_repo_root() -> Path | None:
     # 以「跑的是 dist 产物还是 src 源码」区分安装/开发；Python 对应判定：
     # 包文件若位于 site-packages 之下即已安装（uvx/pip/Docker venv），否则向上找仓库根
-    #（含 pnpm-workspace.yaml 的目录，兼容无 .git 的 zip 解包场景）。
+    # （含 pnpm-workspace.yaml 的目录，兼容无 .git 的 zip 解包场景）。
     p = Path(__file__).resolve()
     for parent in p.parents:
         if parent.name in {"site-packages", "dist-packages"}:

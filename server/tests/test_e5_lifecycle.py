@@ -133,9 +133,18 @@ def test_verdict_rejection_reproposal_flow():
     engine.declare_result("反方获胜。")
     assert engine.status == "ended"
     assert engine.winner == "con"
-    seq = events_of(engine, "verdict_proposed", "verdict_rejected", "verdict_confirmed", "game_ended")
+    seq = events_of(
+        engine, "verdict_proposed", "verdict_rejected", "verdict_confirmed", "game_ended"
+    )
     assert_sequence(
-        seq, ["verdict_proposed", "verdict_rejected", "verdict_proposed", "verdict_confirmed", "game_ended"]
+        seq,
+        [
+            "verdict_proposed",
+            "verdict_rejected",
+            "verdict_proposed",
+            "verdict_confirmed",
+            "game_ended",
+        ],
     )
 
 

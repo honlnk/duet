@@ -198,9 +198,7 @@ def parse_rule_package(data: Any) -> RulePackage:
         raise RulePackageError("规则包必须是 JSON 对象")
     version = data.get("formatVersion") or data.get("format_version")
     if version != FORMAT_VERSION:
-        raise RulePackageError(
-            f"格式版本必须是 {FORMAT_VERSION}，实际为 {version or '（缺失）'}"
-        )
+        raise RulePackageError(f"格式版本必须是 {FORMAT_VERSION}，实际为 {version or '（缺失）'}")
     try:
         return RulePackage.model_validate(data)
     except Exception as e:  # noqa: BLE001 - pydantic 错误转可读原因

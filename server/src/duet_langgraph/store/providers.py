@@ -138,11 +138,7 @@ def _category_of(p: dict[str, Any]) -> str:
 
 
 def _providers_of(data: dict[str, Any], category: str) -> list[dict[str, Any]]:
-    return [
-        p
-        for p in data["providers"]
-        if isinstance(p, dict) and _category_of(p) == category
-    ]
+    return [p for p in data["providers"] if isinstance(p, dict) and _category_of(p) == category]
 
 
 def _effective_defaults(data: dict[str, Any]) -> dict[str, str]:
@@ -214,12 +210,8 @@ def _to_connection_item(p: dict[str, Any]) -> dict[str, Any]:
             {
                 "protocol": p.get("protocol", "openai"),
                 "pricing": normalize_pricing(p.get("pricing")).model_dump(by_alias=True),
-                "contextWindow": _positive_int(
-                    p.get("contextWindow"), DEFAULT_CONTEXT_WINDOW
-                ),
-                "compressionRatio": _ratio(
-                    p.get("compressionRatio"), DEFAULT_COMPRESSION_RATIO
-                ),
+                "contextWindow": _positive_int(p.get("contextWindow"), DEFAULT_CONTEXT_WINDOW),
+                "compressionRatio": _ratio(p.get("compressionRatio"), DEFAULT_COMPRESSION_RATIO),
             }
         )
         if p.get("thinkingConfig") is not None:
@@ -394,9 +386,7 @@ def _normalize_record(category: str, data: dict[str, Any], *, existing: dict | N
 def list_provider_items() -> dict[str, Any]:
     """返回文字模型打码后的列表 + 默认 id（给 v2 前端用，契约保持不变）。"""
     data = _load_raw()
-    items = [
-        _to_list_item(_to_provider_obj(p)) for p in _providers_of(data, "text")
-    ]
+    items = [_to_list_item(_to_provider_obj(p)) for p in _providers_of(data, "text")]
     return {"providers": items, "defaultId": _effective_defaults(data)["text"]}
 
 
@@ -548,9 +538,7 @@ def add_connection(category: str, data: dict[str, Any]) -> dict[str, Any]:
 
 def update_connection(id_: str, data: dict[str, Any]) -> dict[str, Any] | None:
     file = _load_raw()
-    idx = next(
-        (i for i, p in enumerate(file["providers"]) if p.get("id") == id_), None
-    )
+    idx = next((i for i, p in enumerate(file["providers"]) if p.get("id") == id_), None)
     if idx is None:
         return None
     old = file["providers"][idx]

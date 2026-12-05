@@ -48,8 +48,10 @@ def default_voice_id(generation: str) -> str:
     voices = entry.get("voices") or []
     if voices and isinstance(voices[0], dict):
         return str(voices[0].get("id") or "")
-    return "multi_female_tuanzi_v3_uranus_bigtts" if generation == "3.0" else (
-        "zh_female_tuanzi_uranus_bigtts"
+    return (
+        "multi_female_tuanzi_v3_uranus_bigtts"
+        if generation == "3.0"
+        else ("zh_female_tuanzi_uranus_bigtts")
     )
 
 

@@ -32,7 +32,9 @@ RECORD = {
 def test_config_frame_bytes_exact():
     """完整请求帧：版本 0001 + 头长 0001 | 类型 0001 + 标志 0000 | JSON 0001 + gzip 0001 | 保留 0000。"""
     payload = gzip.compress(b'{"x":1}')
-    frame = frames.encode_frame(frames.MSG_FULL_REQUEST, frames.FLAG_NONE, frames.SERIAL_JSON, frames.COMP_GZIP, payload)
+    frame = frames.encode_frame(
+        frames.MSG_FULL_REQUEST, frames.FLAG_NONE, frames.SERIAL_JSON, frames.COMP_GZIP, payload
+    )
     assert frame[:4] == b"\x11\x10\x11\x00"
     assert int.from_bytes(frame[4:8], "big") == len(payload)
     assert gzip.decompress(frame[8:]) == b'{"x":1}'
@@ -41,20 +43,26 @@ def test_config_frame_bytes_exact():
 def test_audio_frame_bytes_exact():
     """仅音频帧：类型 0010 → 帧头第 2 字节 0x20；序列化 RAW + gzip → 第 3 字节 0x01。"""
     payload = gzip.compress(b"\x00" * 32)
-    frame = frames.encode_frame(frames.MSG_AUDIO_ONLY, frames.FLAG_NONE, frames.SERIAL_RAW, frames.COMP_GZIP, payload)
+    frame = frames.encode_frame(
+        frames.MSG_AUDIO_ONLY, frames.FLAG_NONE, frames.SERIAL_RAW, frames.COMP_GZIP, payload
+    )
     assert frame[:4] == b"\x11\x20\x01\x00"
 
 
 def test_last_audio_frame_bytes_exact():
     """末包标志 0010：帧头第 2 字节 = 0x22。"""
     payload = gzip.compress(b"\x00" * 32)
-    frame = frames.encode_frame(frames.MSG_AUDIO_ONLY, frames.FLAG_LAST_NO_SEQ, frames.SERIAL_RAW, frames.COMP_GZIP, payload)
+    frame = frames.encode_frame(
+        frames.MSG_AUDIO_ONLY, frames.FLAG_LAST_NO_SEQ, frames.SERIAL_RAW, frames.COMP_GZIP, payload
+    )
     assert frame[:4] == b"\x11\x22\x01\x00"
 
 
 def test_decode_response_frame_roundtrip():
     payload = gzip.compress(json.dumps({"result": {"text": "你好"}}).encode())
-    frame = frames.encode_frame(frames.MSG_FULL_RESPONSE, frames.FLAG_NONE, frames.SERIAL_JSON, frames.COMP_GZIP, payload)
+    frame = frames.encode_frame(
+        frames.MSG_FULL_RESPONSE, frames.FLAG_NONE, frames.SERIAL_JSON, frames.COMP_GZIP, payload
+    )
     decoded = frames.decode_frame(frame)
     assert decoded["messageType"] == frames.MSG_FULL_RESPONSE
     assert decoded["payload"]["result"]["text"] == "你好"
@@ -63,7 +71,9 @@ def test_decode_response_frame_roundtrip():
 def test_decode_error_frame():
     message = b"audio timeout"
     payload = (45000081).to_bytes(4, "big") + len(message).to_bytes(4, "big") + message
-    frame = frames.encode_frame(frames.MSG_ERROR, frames.FLAG_NONE, frames.SERIAL_RAW, frames.COMP_NONE, payload)
+    frame = frames.encode_frame(
+        frames.MSG_ERROR, frames.FLAG_NONE, frames.SERIAL_RAW, frames.COMP_NONE, payload
+    )
     decoded = frames.decode_frame(frame)
     assert decoded["errorCode"] == 45000081
     assert decoded["errorMessage"] == "audio timeout"
@@ -90,7 +100,11 @@ def test_decode_truncated_frame_raises():
 
 def test_bad_version_raises():
     payload = gzip.compress(b"{}")
-    frame = bytearray(frames.encode_frame(frames.MSG_FULL_RESPONSE, 0, frames.SERIAL_JSON, frames.COMP_GZIP, payload))
+    frame = bytearray(
+        frames.encode_frame(
+            frames.MSG_FULL_RESPONSE, 0, frames.SERIAL_JSON, frames.COMP_GZIP, payload
+        )
+    )
     frame[0] = 0b0010_0001  # 版本 0010
     with pytest.raises(frames.FrameError, match="版本"):
         frames.decode_frame(bytes(frame))
@@ -99,8 +113,12 @@ def test_bad_version_raises():
 def test_probe_reuses_frame_module():
     """探测模块与客户端共用同一份帧实现（单一事实来源）。"""
     payload = gzip.compress(b"x")
-    a = frames.encode_frame(frames.MSG_FULL_REQUEST, 0, frames.SERIAL_JSON, frames.COMP_GZIP, payload)
-    b = service_probe.encode_frame(frames.MSG_FULL_REQUEST, 0, frames.SERIAL_JSON, frames.COMP_GZIP, payload)
+    a = frames.encode_frame(
+        frames.MSG_FULL_REQUEST, 0, frames.SERIAL_JSON, frames.COMP_GZIP, payload
+    )
+    b = service_probe.encode_frame(
+        frames.MSG_FULL_REQUEST, 0, frames.SERIAL_JSON, frames.COMP_GZIP, payload
+    )
     assert a == b
     assert service_probe.ASR_ERROR_HINTS is frames.ERROR_HINTS
 
@@ -173,7 +191,9 @@ class FakeAsrServer:
     def error_frame(code: int, message: str) -> bytes:
         msg = message.encode()
         payload = code.to_bytes(4, "big") + len(msg).to_bytes(4, "big") + msg
-        return frames.encode_frame(frames.MSG_ERROR, frames.FLAG_NONE, frames.SERIAL_RAW, frames.COMP_NONE, payload)
+        return frames.encode_frame(
+            frames.MSG_ERROR, frames.FLAG_NONE, frames.SERIAL_RAW, frames.COMP_NONE, payload
+        )
 
 
 def seq_frame(flags: int, seq: int, body: bytes) -> bytes:
@@ -186,9 +206,7 @@ def seq_frame(flags: int, seq: int, body: bytes) -> bytes:
 END_MARKER_FRAME = seq_frame(0b0011, -1, b"")
 
 
-def _start_server() -> tuple[
-    FakeAsrServer, str, threading.Thread, asyncio.AbstractEventLoop, dict
-]:
+def _start_server() -> tuple[FakeAsrServer, str, threading.Thread, asyncio.AbstractEventLoop, dict]:
     """独立线程 + 独立循环跑假服务；客户端测试用主线程 asyncio.run。"""
     server = FakeAsrServer()
     loop = asyncio.new_event_loop()
@@ -247,7 +265,12 @@ def test_asr_full_session_success():
         {"result": {"text": "对方辩友", "utterances": [{"text": "对方辩友", "definite": False}]}}
     ]
     server.responses = [
-        {"result": {"text": "对方辩友你好。", "utterances": [{"text": "对方辩友你好。", "definite": True}]}}
+        {
+            "result": {
+                "text": "对方辩友你好。",
+                "utterances": [{"text": "对方辩友你好。", "definite": True}],
+            }
+        }
     ]
 
     async def run() -> str:
@@ -275,7 +298,13 @@ def test_asr_full_session_success():
     config_frame = frames.decode_frame(server.received[0])
     assert config_frame["messageType"] == frames.MSG_FULL_REQUEST
     config = config_frame["payload"]
-    assert config["audio"] == {"format": "pcm", "codec": "raw", "rate": 16000, "bits": 16, "channel": 1}
+    assert config["audio"] == {
+        "format": "pcm",
+        "codec": "raw",
+        "rate": 16000,
+        "bits": 16,
+        "channel": 1,
+    }
     assert config["request"]["model_name"] == "bigmodel"
     audio_frame = frames.decode_frame(server.received[1])
     assert gzip.decompress(server.received[1][8:]) == b"\x01\x02" * 3200

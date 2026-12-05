@@ -28,8 +28,20 @@ def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode()
 
 
-RECORD_3 = {"category": "tts", "generation": "3.0", "baseUrl": "https://fake.tts", "apiKey": "key-3", "model": "doubao-seed-tts-3.0"}
-RECORD_2 = {"category": "tts", "generation": "2.0", "baseUrl": "https://fake.tts", "apiKey": "key-2", "resourceId": "seed-tts-2.0"}
+RECORD_3 = {
+    "category": "tts",
+    "generation": "3.0",
+    "baseUrl": "https://fake.tts",
+    "apiKey": "key-3",
+    "model": "doubao-seed-tts-3.0",
+}
+RECORD_2 = {
+    "category": "tts",
+    "generation": "2.0",
+    "baseUrl": "https://fake.tts",
+    "apiKey": "key-2",
+    "resourceId": "seed-tts-2.0",
+}
 
 
 def _transport_3(handler) -> httpx.AsyncBaseTransport:
@@ -92,7 +104,9 @@ def test_tts_3_assembles_pcm_and_sends_expected_body():
         return httpx.Response(200, content=body.encode())
 
     pcm = asyncio.run(
-        tts.synthesize(RECORD_3, "你好。", "voice-a", speed_ratio=1.2, transport=_transport_3(handler))
+        tts.synthesize(
+            RECORD_3, "你好。", "voice-a", speed_ratio=1.2, transport=_transport_3(handler)
+        )
     )
     assert pcm == _pcm(0.05) + _pcm(0.05)
     assert seen["url"].endswith("/api/v3/text-to-speech/voice-a/streaming")
@@ -124,7 +138,9 @@ def test_tts_3_http_401_readable():
 
 def test_tts_3_without_audio_raises():
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=_sse_line({"event": "final", "reason": "closed"}).encode())
+        return httpx.Response(
+            200, content=_sse_line({"event": "final", "reason": "closed"}).encode()
+        )
 
     with pytest.raises(tts.TtsError, match="未收到音频"):
         asyncio.run(tts.synthesize(RECORD_3, "你好。", "v", transport=_transport_3(handler)))
@@ -188,7 +204,9 @@ def test_tts_2_assembles_pcm_and_maps_speech_rate():
         return httpx.Response(200, content="\n".join(_sse_line(e) for e in lines).encode())
 
     pcm = asyncio.run(
-        tts.synthesize(RECORD_2, "你好。", "voice-b", speed_ratio=1.5, transport=_transport_3(handler))
+        tts.synthesize(
+            RECORD_2, "你好。", "voice-b", speed_ratio=1.5, transport=_transport_3(handler)
+        )
     )
     assert pcm == _pcm(0.05) + _pcm(0.05)
     assert seen["headers"].get("x-api-resource-id") == "seed-tts-2.0"
@@ -200,7 +218,9 @@ def test_tts_2_assembles_pcm_and_maps_speech_rate():
 
 def test_tts_2_error_code_raises():
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=_sse_line({"code": 30000001, "message": "参数错误"}).encode())
+        return httpx.Response(
+            200, content=_sse_line({"code": 30000001, "message": "参数错误"}).encode()
+        )
 
     with pytest.raises(tts.TtsError, match="30000001"):
         asyncio.run(tts.synthesize(RECORD_2, "你好。", "v", transport=_transport_3(handler)))
@@ -222,10 +242,18 @@ def test_tts_2_app_access_auth():
 
 def test_tts_empty_text_rejected():
     with pytest.raises(tts.TtsError, match="为空"):
-        asyncio.run(tts.synthesize(RECORD_3, "  ", "v", transport=_transport_3(lambda r: httpx.Response(200))))
+        asyncio.run(
+            tts.synthesize(
+                RECORD_3, "  ", "v", transport=_transport_3(lambda r: httpx.Response(200))
+            )
+        )
 
 
 def test_tts_non_ascii_credential_readable():
     record = {**RECORD_3, "apiKey": "中文占位密钥"}
     with pytest.raises(tts.TtsError, match="非 ASCII"):
-        asyncio.run(tts.synthesize(record, "你好。", "v", transport=_transport_3(lambda r: httpx.Response(200))))
+        asyncio.run(
+            tts.synthesize(
+                record, "你好。", "v", transport=_transport_3(lambda r: httpx.Response(200))
+            )
+        )

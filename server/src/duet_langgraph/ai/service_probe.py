@@ -184,9 +184,7 @@ def _parse_json_lines(raw: str) -> list[dict[str, Any]]:
     return events
 
 
-async def synthesize_tts(
-    record: dict[str, Any], text: str, voice_id: str
-) -> tuple[bytes, str]:
+async def synthesize_tts(record: dict[str, Any], text: str, voice_id: str) -> tuple[bytes, str]:
     """最小合成实现：返回 (音频字节, mime)。3.0 返回 mp3，2.0 返回 mp3。"""
     generation = record.get("generation", "3.0")
     if generation == "2.0":
@@ -194,9 +192,7 @@ async def synthesize_tts(
     return await _synthesize_tts_3(record, text, voice_id)
 
 
-async def _synthesize_tts_3(
-    record: dict[str, Any], text: str, voice_id: str
-) -> tuple[bytes, str]:
+async def _synthesize_tts_3(record: dict[str, Any], text: str, voice_id: str) -> tuple[bytes, str]:
     base = record.get("baseUrl", "")
     url = _join(base, f"/api/v3/text-to-speech/{quote(voice_id, safe='')}/streaming")
     _ensure_credential(record.get("apiKey", ""), "密钥")
@@ -234,9 +230,7 @@ async def _synthesize_tts_3(
     return bytes(audio), "audio/mpeg"
 
 
-async def _synthesize_tts_2(
-    record: dict[str, Any], text: str, voice_id: str
-) -> tuple[bytes, str]:
+async def _synthesize_tts_2(record: dict[str, Any], text: str, voice_id: str) -> tuple[bytes, str]:
     base = record.get("baseUrl", "")
     url = _join(base, "/api/v3/tts/unidirectional")
     headers = {
