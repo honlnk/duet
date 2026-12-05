@@ -209,6 +209,101 @@ def _kick_tts(session: RoomSession, start_sentence: int = 0) -> None:
     )
 
 
+# ----------------------------- 语音输入（计划 8 / 9.3） -----------------------------
+
+
+def _asr_record() -> dict[str, Any] | None:
+    """默认识别连接完整记录；未配置返回 None。"""
+    try:
+        return provider_store.default_connection("asr")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _asr_connect(record: dict[str, Any]):
+    """建立识别连接（独立函数便于测试注入）。"""
+    from ..ai.asr import AsrStream
+
+    return await AsrStream.connect(record)
+
+
+def _push_asr_partial(session: RoomSession) -> None:
+    """增量文本有变化时推给页面。"""
+    stream = session.asr_stream
+    if stream is None:
+        return
+    text = stream.definite_text or stream.partial_text or ""
+    if text and text != session.asr_partial:
+        session.asr_partial = text
+        asyncio.ensure_future(
+            session.broadcast({"type": "asr_partial", "text": text, "gameId": session.game_id})
+        )
+
+
+async def _cmd_asr_start(session: RoomSession) -> None:
+    """开一通识别连接：先到先得（重复请求先关旧的）。"""
+    if session.asr_stream is not None:
+        await session.asr_stream.close()
+        session.asr_stream = None
+    record = _asr_record()
+    if record is None:
+        await session.broadcast(
+            {"type": "error", "detail": "未配置语音识别连接", "gameId": session.game_id}
+        )
+        return
+    try:
+        session.asr_stream = await _asr_connect(record)
+        session.asr_partial = ""
+    except Exception as e:  # noqa: BLE001
+        session.asr_stream = None
+        await session.broadcast(
+            {"type": "error", "detail": f"识别连接失败：{e}", "gameId": session.game_id}
+        )
+
+
+async def _cmd_asr_audio(session: RoomSession, pcm_b64: str) -> None:
+    """转发一包音频（gzip 由识别客户端内部处理），顺带推增量文本。"""
+    stream = session.asr_stream
+    if stream is None:
+        return
+    try:
+        stream.send(base64.b64decode(pcm_b64))
+    except Exception as e:  # noqa: BLE001
+        await session.broadcast(
+            {"type": "error", "detail": f"识别音频包发送失败：{e}", "gameId": session.game_id}
+        )
+        return
+    _push_asr_partial(session)
+
+
+async def _cmd_asr_stop(session: RoomSession) -> None:
+    """发末包并等最终结果；失败保留已识别文字（页面据此提示可直接发送）。"""
+    stream = session.asr_stream
+    if stream is None:
+        return
+    session.asr_stream = None
+    partial = (
+        session.asr_partial
+        or getattr(stream, "definite_text", "")
+        or getattr(stream, "partial_text", "")
+    )
+    try:
+        text = await stream.finish()
+        await session.broadcast(
+            {"type": "asr_final", "text": text, "failed": False, "gameId": session.game_id}
+        )
+    except Exception as e:  # noqa: BLE001
+        await session.broadcast(
+            {
+                "type": "asr_final",
+                "text": partial,
+                "failed": True,
+                "detail": str(e),
+                "gameId": session.game_id,
+            }
+        )
+
+
 # ----------------------------- 房间会话 -----------------------------
 
 
@@ -231,6 +326,10 @@ class RoomSession:
         # 语音合成（计划 7）：角色 → 两代音色表；当前展示的合成任务
         self.cast_voices: dict[str, dict[str, str]] = {}
         self.tts_task: asyncio.Task[None] | None = None
+        # 语音输入（计划 8）：当前识别会话
+        self.asr_stream: Any | None = None
+        self.asr_partial: str = ""
+        self.asr_finish_task: asyncio.Task[None] | None = None
         # 断线计时
         self.disconnect_timer: asyncio.TimerHandle | None = None
         # 运行锁：流水线推进互斥
@@ -730,6 +829,14 @@ async def _handle_message(
         elif mtype == "audio_sync":
             # 断线重连/服务重启：从句边界重新合成剩余句子（7.4）
             _kick_tts(session, max(0, int(message.get("sentence", 0))))
+        elif mtype == "asr_start":
+            # 连接建立可能秒级耗时，不阻塞房间消息循环
+            asyncio.ensure_future(_cmd_asr_start(session))
+        elif mtype == "asr_audio":
+            await _cmd_asr_audio(session, str(message.get("pcm", "")))
+        elif mtype == "asr_stop":
+            # 等最终结果可能秒级耗时，同样后台执行
+            session.asr_finish_task = asyncio.ensure_future(_cmd_asr_stop(session))
         elif mtype == "display_progress":
             if session.displaying is not None:
                 session.displaying["boundary"] = int(message.get("sentenceIndex", 0))

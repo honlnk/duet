@@ -309,6 +309,137 @@ watch(
   },
 )
 
+// ----------------------------- 语音输入（计划 8 / 9.3） -----------------------------
+// 麦克风采集（回声消除/降噪/自动增益），重采样 16kHz/16bit/单声道，
+// 每 200ms 一包经房间通道转发识别；松开或到达剩余秒数自动停，最终文本直接提交。
+const micActive = ref(false)
+const micError = ref('')
+let micStream: MediaStream | null = null
+let micCtx: AudioContext | null = null
+let micProcessor: ScriptProcessorNode | null = null
+let micSource: MediaStreamAudioSourceNode | null = null
+let micBuffer: Int16Array[] = []
+let micBufferedSamples = 0
+const MIC_RATE = 16000
+const MIC_PACKET_SAMPLES = MIC_RATE / 5 // 200ms
+let micSecondsLimit = 0
+let micStartedAt = 0
+let micStopTimer: ReturnType<typeof setInterval> | null = null
+
+const userTurnSeconds = computed(() => {
+  if (!room.actor || room.actor === 'conductor') return null
+  const own = room.quota[room.actor]
+  const team = room.quota[`team:${room.actor.split('-')[0]}`]
+  const value = own !== undefined ? own : team
+  return value === undefined ? null : value
+})
+const micLeftSeconds = computed(() => {
+  if (!micActive.value) return null
+  const used = (Date.now() - micStartedAt) / 1000
+  const left = micSecondsLimit - used
+  return left > 0 ? Math.ceil(left) : 0
+})
+
+async function micStart() {
+  if (micActive.value) return
+  micError.value = ''
+  const limit = userTurnSeconds.value
+  if (limit === null || limit <= 0) {
+    micError.value = '没有可用发言额度'
+    return
+  }
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    })
+  } catch {
+    micError.value = '无法访问麦克风（检查浏览器权限）'
+    return
+  }
+  room.asrStart()
+  micCtx = new AudioContext({ sampleRate: MIC_RATE })
+  micSource = micCtx.createMediaStreamSource(micStream)
+  micProcessor = micCtx.createScriptProcessor(4096, 1, 1)
+  micBufferedSamples = 0
+  micProcessor.onaudioprocess = (ev) => {
+    const input = ev.inputBuffer.getChannelData(0)
+    const i16 = new Int16Array(input.length)
+    for (let i = 0; i < input.length; i += 1) {
+      const s = Math.max(-1, Math.min(1, input[i] ?? 0))
+      i16[i] = s < 0 ? s * 0x8000 : s * 0x7fff
+    }
+    micBuffer.push(i16)
+    micBufferedSamples += i16.length
+    while (micBufferedSamples >= MIC_PACKET_SAMPLES) {
+      const packet: number[] = []
+      let need = MIC_PACKET_SAMPLES
+      while (need > 0 && micBuffer.length > 0) {
+        const head = micBuffer[0]
+        if (!head) break
+        const take = Math.min(need, head.length)
+        packet.push(...Array.from(head.slice(0, take)))
+        need -= take
+        if (take < head.length) micBuffer[0] = head.slice(take)
+        else micBuffer.shift()
+        micBufferedSamples -= take
+      }
+      const bytes = new Uint8Array(new Int16Array(packet).buffer)
+      let bin = ''
+      for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i] ?? 0)
+      room.asrAudio(btoa(bin))
+    }
+  }
+  micSource.connect(micProcessor)
+  micProcessor.connect(micCtx.destination)
+  micSecondsLimit = limit
+  micStartedAt = Date.now()
+  micActive.value = true
+  micStopTimer = setInterval(() => {
+    if (micLeftSeconds.value !== null && micLeftSeconds.value <= 0) micStop()
+  }, 300)
+}
+
+function micStop() {
+  if (micStopTimer) {
+    clearInterval(micStopTimer)
+    micStopTimer = null
+  }
+  micProcessor?.disconnect()
+  micSource?.disconnect()
+  micStream?.getTracks().forEach((t) => t.stop())
+  micCtx?.close()
+  micProcessor = null
+  micSource = null
+  micStream = null
+  micCtx = null
+  if (micActive.value) {
+    micActive.value = false
+    room.asrStop()
+  }
+}
+
+// 最终识别文本：成功直接提交为角色发言（9.3）；失败保留到输入框可手动发送
+watch(
+  () => room.lastAsrFinal,
+  (final) => {
+    if (!final) return
+    if (!final.failed && final.text.trim()) {
+      room.submitSpeech(final.text.trim())
+    } else {
+      draft.value = final.text
+      micError.value = final.failed ? `识别未完成（${final.detail}），已保留文字，可直接发送` : ''
+    }
+  },
+)
+
+// 非运行状态自动松开麦克风
+watch(
+  () => room.status,
+  (s) => {
+    if (s !== 'running' && micActive.value) micStop()
+  },
+)
+
 function sendConductor() {
   const text = conductorDraft.value.trim()
   if (!text) return
@@ -609,6 +740,8 @@ const factionName = (id: string) =>
         </button>
       </div>
 
+      <div v-if="micError" class="mb-1.5 text-xs text-danger">{{ micError }}</div>
+
       <div class="flex items-center gap-2">
         <!-- 用户当值发言框 -->
         <template
@@ -618,12 +751,19 @@ const factionName = (id: string) =>
             <input
               v-model="draft"
               type="text"
-              :placeholder="`轮到你以「${roleById[room.actor]?.name ?? room.actor}」发言`"
+              :placeholder="micActive && room.asrPartial ? `识别中：${room.asrPartial}` : `轮到你以「${roleById[room.actor]?.name ?? room.actor}」发言`"
               class="min-w-0 flex-1 rounded-md border border-border-subtle bg-white px-3 py-1.5 text-sm text-text-main outline-none focus:border-accent"
               @keydown.enter="submitDraft"
             />
             <span
-              v-if="remainingChars !== null"
+              v-if="micActive && micLeftSeconds !== null"
+              class="shrink-0 text-xs text-accent"
+              title="按剩余发言秒数自动停止"
+            >
+              🎙 剩 {{ micLeftSeconds }}s
+            </span>
+            <span
+              v-else-if="remainingChars !== null"
               class="shrink-0 text-xs"
               :class="quotaLow ? 'text-danger' : 'text-text-dim'"
               :title="quotaLow ? '额度已低于 20%，请尽快发言' : '剩余可发字数'"
@@ -631,6 +771,26 @@ const factionName = (id: string) =>
               {{ quotaLow ? '额度不足 20% · ' : '' }}余 {{ remainingChars }} 字
             </span>
           </div>
+          <button
+            v-if="!micActive"
+            type="button"
+            class="shrink-0 rounded-md border border-border-subtle bg-white px-2.5 py-1.5 text-sm text-text-main transition hover:bg-bg-hover"
+            title="按住语音说话（松开自动识别提交）"
+            @pointerdown.prevent="micStart"
+            @pointerup.prevent="micStop"
+            @pointerleave="micActive && micStop()"
+          >
+            🎙
+          </button>
+          <button
+            v-else
+            type="button"
+            class="shrink-0 animate-pulse rounded-md bg-danger px-2.5 py-1.5 text-sm text-white"
+            title="松开结束语音"
+            @pointerup.prevent="micStop"
+          >
+            ⏹
+          </button>
           <button
             type="button"
             class="shrink-0 rounded-md bg-accent px-3 py-1.5 text-sm text-white hover:opacity-90"

@@ -31,6 +31,12 @@ export interface AudioChunkMsg {
   durationMs: number
 }
 
+export interface AsrFinalMsg {
+  text: string
+  failed: boolean
+  detail: string
+}
+
 export const useRoomStore = defineStore('room', () => {
   const gameId = ref('')
   const status = ref<'pending' | 'running' | 'paused' | 'ended' | ''>('')
@@ -63,6 +69,9 @@ export const useRoomStore = defineStore('room', () => {
   /** 语音播放（计划 7）：服务端推送的音频块队列；揭示是否由音频驱动 */
   const audioQueue = ref<AudioChunkMsg[]>([])
   const audioDriven = ref(false)
+  /** 语音输入（计划 8）：增量识别文本 */
+  const asrPartial = ref('')
+  const lastAsrFinal = ref<AsrFinalMsg | null>(null)
 
   const connected = ref(false)
   let ws: WebSocket | null = null
@@ -161,6 +170,15 @@ export const useRoomStore = defineStore('room', () => {
       })
     } else if (type === 'conductor_event') {
       handleConductorEvent(msg)
+    } else if (type === 'asr_partial') {
+      asrPartial.value = String(msg.text ?? '')
+    } else if (type === 'asr_final') {
+      asrPartial.value = ''
+      lastAsrFinal.value = {
+        text: String(msg.text ?? ''),
+        failed: Boolean(msg.failed),
+        detail: String(msg.detail ?? ''),
+      }
     } else if (type === 'error') {
       console.warn('[room]', msg.detail)
     }
@@ -338,6 +356,18 @@ export const useRoomStore = defineStore('room', () => {
   function audioSync(sentence: number) {
     send({ type: 'audio_sync', sentence })
   }
+  /** 语音输入（9.3） */
+  function asrStart() {
+    asrPartial.value = ''
+    lastAsrFinal.value = null
+    send({ type: 'asr_start' })
+  }
+  function asrAudio(pcmB64: string) {
+    send({ type: 'asr_audio', pcm: pcmB64 })
+  }
+  function asrStop() {
+    send({ type: 'asr_stop' })
+  }
   /** 音频驱动的揭示上报句边界（进度口径与匀速揭示一致） */
   function reportProgress(sentenceIndex: number) {
     send({ type: 'display_progress', sentenceIndex })
@@ -375,6 +405,8 @@ export const useRoomStore = defineStore('room', () => {
     display,
     audioQueue,
     audioDriven,
+    asrPartial,
+    lastAsrFinal,
     connected,
     currentUserRole,
     isActorUserControlled,
@@ -394,5 +426,8 @@ export const useRoomStore = defineStore('room', () => {
     resolvePending,
     audioSync,
     reportProgress,
+    asrStart,
+    asrAudio,
+    asrStop,
   }
 })
