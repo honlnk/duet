@@ -57,6 +57,18 @@ def room_client(tmp_path, monkeypatch):
 
     monkeypatch.setattr(room_mod, "_default_llm", scripted_llm)
     monkeypatch.setattr(room_mod, "VIEWER_LOST_TIMEOUT_S", 0.3)
+
+    # 阶段 9 起指挥家走 Agent 循环；测试里替换为固定回复（不连真实模型）
+    async def fake_conductor_query(**kwargs):
+        from langchain_core.messages import AIMessage
+
+        reply = "现在对局正在进行，双方交锋集中在立论与自由辩论。"
+        on_event = kwargs.get("on_event")
+        if on_event is not None:
+            on_event({"type": "assistant", "content": reply})
+        return list(kwargs["messages"]) + [AIMessage(content=reply)]
+
+    monkeypatch.setattr(room_mod, "_conductor_query", fake_conductor_query)
     library_store.seed_builtins()
     with TestClient(create_app()) as client:
         yield client

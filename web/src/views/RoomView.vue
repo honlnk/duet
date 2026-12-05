@@ -464,16 +464,35 @@ function takeoverRole(roleId: string) {
 
 function toggleConductor() {
   showConductor.value = !showConductor.value
-  if (showConductor.value) {
-    listConductorChats(room.gameId)
+  if (showConductor.value && !room.conductorFeed.length) {
+    // 首次打开：用数据库里的工作记录回填，之后走实时流
+    const id = room.gameId
+    listConductorChats(id)
       .then((res) => {
-        conductorMessages.value = res.chats
+        // 回填期间可能已切换对局：过期响应丢弃
+        if (id === room.gameId) conductorMessages.value = res.chats
       })
       .catch(() => {
         conductorMessages.value = []
       })
   }
 }
+
+// 指挥家创建/切换对局后：历史是全局的，转场时重新回填（回复可能稍后才落库）
+watch(
+  () => room.gameId,
+  (id) => {
+    conductorMessages.value = []
+    if (!showConductor.value || !id) return
+    listConductorChats(id)
+      .then((res) => {
+        if (id === room.gameId) conductorMessages.value = res.chats
+      })
+      .catch(() => {
+        conductorMessages.value = []
+      })
+  },
+)
 
 const pauseReasonText = computed(() => {
   const map: Record<string, string> = {
@@ -487,6 +506,34 @@ const pauseReasonText = computed(() => {
 
 const factionName = (id: string) =>
   room.factions.find((f) => f.id === id)?.name ?? id
+
+// 抽屉展示：历史消息 + 实时流（同一会话内不重复回填）
+const conductorDisplay = computed(() => {
+  const history = conductorMessages.value.map((m) => ({
+    kind: m.role === 'user' ? ('user' as const) : m.role === 'tool' ? ('work' as const) : ('reply' as const),
+    text: m.content,
+  }))
+  return [...history, ...room.conductorFeed]
+})
+
+// 通用确认卡片标题（计划 9.4）
+const pendingTitle = computed(() => {
+  const p = room.pending
+  if (!p) return ''
+  if (p.kind === 'verdict') {
+    return `指挥家提出裁决：胜方「${factionName(p.payload.winner ?? '')}」`
+  }
+  if (p.kind === 'preset_save') {
+    return `指挥家请求保存玩法预设「${p.payload.preset?.name ?? ''}」`
+  }
+  if (p.kind === 'end_game') {
+    return '指挥家请求结束当前对局'
+  }
+  if (p.kind === 'delete_game') {
+    return `指挥家请求删除对局「${p.payload.name ?? p.payload.gameId ?? ''}」`
+  }
+  return p.summary ?? '指挥家请求确认'
+})
 </script>
 
 <template>
@@ -695,17 +742,17 @@ const factionName = (id: string) =>
         v-if="room.pending"
         class="mb-2 rounded-lg border border-accent/40 bg-white px-3 py-2 text-sm shadow"
       >
-        <div class="font-medium text-text-main">
-          指挥家提出裁决：胜方「{{ factionName(room.pending.payload.winner) }}」
+        <div class="font-medium text-text-main">{{ pendingTitle }}</div>
+        <div v-if="room.pending.kind === 'verdict'" class="mt-0.5 text-xs text-text-dim">
+          {{ room.pending.payload.reason }}
         </div>
-        <div class="mt-0.5 text-xs text-text-dim">{{ room.pending.payload.reason }}</div>
         <div class="mt-2 flex items-center gap-2">
           <button
             type="button"
             class="rounded-md bg-accent px-3 py-1 text-xs text-white hover:opacity-90"
             @click="room.resolvePending(room.pending.id, true)"
           >
-            同意并宣布
+            {{ room.pending.kind === 'verdict' ? '同意并宣布' : '同意' }}
           </button>
           <button
             type="button"
@@ -827,16 +874,16 @@ const factionName = (id: string) =>
       >
         <div class="max-h-40 space-y-1.5 overflow-y-auto text-sm">
           <div
-            v-for="(m, i) in conductorMessages"
+            v-for="(m, i) in conductorDisplay"
             :key="i"
             class="rounded-md px-2 py-1"
-            :class="m.role === 'user' ? 'bg-bg-hover text-text-main' : 'bg-accent/10 text-text-main'"
+            :class="m.kind === 'user' ? 'bg-bg-hover text-text-main' : m.kind === 'work' ? 'text-text-dim' : 'bg-accent/10 text-text-main'"
           >
-            <span class="mr-1 text-[10px] text-text-dim">{{ m.role === 'user' ? '你' : '指挥家' }}</span>
-            {{ m.content }}
+            <span class="mr-1 text-[10px] text-text-dim">{{ m.kind === 'user' ? '你' : m.kind === 'work' ? '工作记录' : '指挥家' }}</span>
+            {{ m.text }}
           </div>
-          <div v-if="!conductorMessages.length" class="px-2 py-1 text-xs text-text-dim">
-            和主持人聊聊局势（阶段 9 起可自由创建对局）。
+          <div v-if="!conductorDisplay.length" class="px-2 py-1 text-xs text-text-dim">
+            和指挥家说想法：可以自由创建玩法与对局，也可以管理现有对局。
           </div>
         </div>
         <div class="mt-1.5 flex gap-2">

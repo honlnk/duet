@@ -44,12 +44,13 @@ def build_model_kwargs(
         # 浅合并：reasoning_effort 等顶层字段
         kwargs = {k: v for k, v in tc.items() if k != "generationConfig"}
         if thinking:
-            kwargs["reasoning_effort"] = thinking
+            # 会话档位 off 对应线格式 none（deepseek/方舟系均为 none，直接发 off 会被 422）
+            kwargs["reasoning_effort"] = "none" if thinking == "off" else thinking
         return kwargs
     if protocol == "openai-responses":
         kwargs = {k: v for k, v in tc.items() if k != "generationConfig"}
         if thinking:
-            kwargs["reasoning"] = {"effort": thinking}
+            kwargs["reasoning"] = {"effort": "none" if thinking == "off" else thinking}
         return kwargs
     if protocol == "anthropic":
         kwargs = {k: v for k, v in tc.items() if k != "generationConfig"}

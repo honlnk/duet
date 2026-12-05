@@ -91,7 +91,8 @@ async def agent_step(state: AgentState) -> dict[str, Any]:
         _emit({"type": "done", "reason": "turn_limit"})
         return {"done_reason": "turn_limit"}
 
-    model = make_model(provider=rt.provider, temperature=0.7, max_tokens=1024, thinking=rt.thinking)
+    # max_tokens 给足：工具调用参数（如整份规则包 JSON）可能较长，1024 会截断
+    model = make_model(provider=rt.provider, temperature=0.7, max_tokens=4096, thinking=rt.thinking)
     if rt.tool_schemas:
         model = model.bind_tools(rt.tool_schemas)
 

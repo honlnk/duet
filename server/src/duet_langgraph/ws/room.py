@@ -330,6 +330,8 @@ class RoomSession:
         self.asr_stream: Any | None = None
         self.asr_partial: str = ""
         self.asr_finish_task: asyncio.Task[None] | None = None
+        # 指挥家（计划 9）：同一时刻只处理一条指令
+        self.conductor_busy = False
         # 断线计时
         self.disconnect_timer: asyncio.TimerHandle | None = None
         # 运行锁：流水线推进互斥
@@ -863,17 +865,36 @@ async def _handle_message(
         )
 
 
-async def _cmd_start(hub: RoomHub, session: RoomSession) -> None:
-    engine = session.engine
+async def start_game_session(hub: RoomHub, session: RoomSession) -> RoomSession | None:
+    """开始一个待开始对局；原进行中的对局自动暂停并通知其观看端（5.9）。
+
+    返回被自动暂停的原对局（没有则 None）。
+    """
+    old: RoomSession | None = None
+    old_id = game_store.get_current_game_id()
+    if old_id and old_id != session.game_id:
+        candidate = hub.get_session(old_id)
+        if candidate is not None and candidate.engine.status == "running":
+            event = candidate.engine.pause("user")
+            candidate.persist([event])
+            await candidate.broadcast_events([event])
+            await candidate.broadcast({"type": "game_update", **_snapshot_payload(candidate)})
+            old = candidate
     hub.switch_current(session.game_id)
-    events = engine.start()
+    events = session.engine.start()
     session.persist(events)
     await session.broadcast_events(events)
     await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
     await _run_hosting(session, "opening")
+    return old
 
 
-async def _cmd_resume(session: RoomSession) -> None:
+async def _cmd_start(hub: RoomHub, session: RoomSession) -> None:
+    await start_game_session(hub, session)
+
+
+async def resume_game_session(session: RoomSession) -> None:
+    """继续暂停中的对局：恢复事件 + 推进流水线。"""
     engine = session.engine
     if engine.status != "paused":
         return
@@ -883,6 +904,10 @@ async def _cmd_resume(session: RoomSession) -> None:
     await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
     # 恢复流水线：等待主持则跑主持，否则推进生成/展示
     await _advance_pipeline(session)
+
+
+async def _cmd_resume(session: RoomSession) -> None:
+    await resume_game_session(session)
 
 
 async def _run_hosting(session: RoomSession, kind: str) -> None:
@@ -1069,6 +1094,28 @@ async def _cmd_submit_speech(session: RoomSession, message: dict[str, Any]) -> N
     await _advance_pipeline(session)
 
 
+async def propose_pending(
+    session: RoomSession, kind: str, payload: dict[str, Any], summary: str
+) -> str:
+    """生成一张待确认卡片并广播（裁决/保存预设/结束/删除共用，计划 9.4）。"""
+    pending_id = f"pending-{uuid.uuid4().hex[:12]}"
+    game_store.save_pending(pending_id, session.game_id, kind, payload)
+    await session.broadcast(
+        {
+            "type": "conductor_event",
+            "kind": "pending",
+            "pending": {
+                "id": pending_id,
+                "kind": kind,
+                "payload": payload,
+                "summary": summary,
+            },
+            "gameId": session.game_id,
+        }
+    )
+    return pending_id
+
+
 async def _trigger_verdict(session: RoomSession) -> None:
     """裁决阶段：指挥家提案（重试内建）→ 待确认卡片。"""
     engine = session.engine
@@ -1109,86 +1156,268 @@ async def _trigger_verdict(session: RoomSession) -> None:
     )
 
 
+def _conductor_targets(session: RoomSession) -> list[RoomSession]:
+    """指挥家事件的投递目标：本房间 + 切换后的当前对局（创建/切换后回复不丢）。"""
+    targets = [session]
+    hub = getattr(session, "hub", None)
+    if hub is not None:
+        current_id = game_store.get_current_game_id()
+        if current_id and current_id != session.game_id:
+            other = hub.get_session(current_id)
+            if other is not None:
+                targets.append(other)
+    return targets
+
+
+async def _conductor_emit(session: RoomSession, message: dict[str, Any]) -> None:
+    for target in _conductor_targets(session):
+        await target.broadcast({**message, "gameId": target.game_id})
+
+
 async def _cmd_resolve_pending(session: RoomSession, message: dict[str, Any]) -> None:
+    """确认卡片回复：按卡片种类分派（裁决 / 保存预设 / 结束 / 删除，计划 9.4）。"""
+    from .conductor_tools import (
+        PENDING_DELETE_GAME,
+        PENDING_END_GAME,
+        PENDING_PRESET_SAVE,
+        PENDING_VERDICT,
+    )
+
     engine = session.engine
     approved = bool(message.get("approved"))
     note = str(message.get("note") or "")
-    game_store.resolve_pending(str(message.get("pendingId", "")), "resolved", note or None)
-    events = engine.resolve_verdict(approved, note)
-    session.persist(events)
-    await session.broadcast_events(events)
-    if approved:
-        # 同意 → 主持宣布 → 结束（计划 5.4）
-        announcement = await run_hosting_turn(session, "verdict_announce") or (
-            f"经过激烈交锋，本场比辩论的胜方是：{engine.verdict.winner}。"
-        )
-        events2 = engine.declare_result(announcement)
-        session.persist(events2)
-        await session.broadcast_events(events2)
-    else:
-        # 不同意 → 带意见重新裁决
-        await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
-        result = await propose_verdict_with_llm(session, user_note=note)
-        if result is not None:
-            winner, reason = result
-            event = engine.propose_verdict(winner, reason)
-            pending_id = f"pending-{uuid.uuid4().hex[:12]}"
-            game_store.save_pending(
-                pending_id, session.game_id, "verdict", {"winner": winner, "reason": reason}
+    pending_id = str(message.get("pendingId", ""))
+    row = game_store.resolve_pending(pending_id, "resolved", note or None)
+    payload = (row or {}).get("payload") or {}
+    kind = (row or {}).get("kind") or PENDING_VERDICT
+
+    async def work(line: str) -> None:
+        # 指挥家对话是全局的（game_id 为空），切换对局后仍能在抽屉里看到
+        game_store.append_conductor_chat("tool", line)
+        await _conductor_emit(session, {"type": "conductor_event", "kind": "work", "text": line})
+
+    if kind == PENDING_VERDICT:
+        events = engine.resolve_verdict(approved, note)
+        session.persist(events)
+        await session.broadcast_events(events)
+        if approved:
+            # 同意 → 主持宣布 → 结束（计划 5.4）
+            announcement = await run_hosting_turn(session, "verdict_announce") or (
+                f"经过激烈交锋，本场比辩论的胜方是：{engine.verdict.winner}。"
             )
+            events2 = engine.declare_result(announcement)
+            session.persist(events2)
+            await session.broadcast_events(events2)
+        else:
+            # 不同意 → 带意见重新裁决
+            await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+            result = await propose_verdict_with_llm(session, user_note=note)
+            if result is not None:
+                winner, reason = result
+                event = engine.propose_verdict(winner, reason)
+                session.persist([event])
+                await session.broadcast_events([event])
+                await propose_pending(
+                    session,
+                    PENDING_VERDICT,
+                    {"winner": winner, "reason": reason},
+                    f"裁决：胜方 {winner}",
+                )
+    elif kind == PENDING_PRESET_SAVE:
+        preset = payload.get("preset") or {}
+        if approved and preset.get("id"):
+            library_store.save_preset(preset)
+            session.persist()
+            await work(f"✅ 玩法预设已保存：{preset.get('name')}（{preset.get('id')}）")
+        else:
+            await work(f"⚠️ 用户不同意保存预设「{preset.get('name', '')}」，未入库")
+    elif kind == PENDING_END_GAME:
+        if approved:
+            event = engine.end("user_request")
             session.persist([event])
             await session.broadcast_events([event])
-            await session.broadcast(
-                {
-                    "type": "conductor_event",
-                    "kind": "pending",
-                    "pending": {
-                        "id": pending_id,
-                        "kind": "verdict",
-                        "payload": {"winner": winner, "reason": reason},
-                    },
-                    "gameId": session.game_id,
-                }
-            )
+            await work("✅ 对局已按用户要求结束")
+        else:
+            await work("⚠️ 用户不同意结束对局")
+    elif kind == PENDING_DELETE_GAME:
+        game_id = str(payload.get("gameId", ""))
+        if approved:
+            ok, reason = game_store.delete_game(game_id)
+            if ok:
+                hub = session.hub
+                if hub is not None:
+                    hub.sessions.pop(game_id, None)
+                await work(f"✅ 对局已删除：{payload.get('name') or game_id}")
+            else:
+                await work(f"⚠️ 删除失败：{reason}")
+        else:
+            await work(f"⚠️ 用户不同意删除对局 {payload.get('name') or game_id}")
     await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
 
 
-async def _cmd_conductor_chat(session: RoomSession, text: str) -> None:
-    """指挥家对话通道（阶段 5 子集）：只读查询 + 主持职责说明。"""
-    if not text.strip():
-        return
-    game_store.append_conductor_chat("user", text, session.game_id)
-    await session.broadcast(
-        {"type": "conductor_event", "kind": "user_message", "text": text, "gameId": session.game_id}
-    )
+CONDUCTOR_SYSTEM_PROMPT = (
+    "你是「AI 陪玩小屋」的指挥家（主持人）。你只主持与裁决，不参赛；"
+    "同时负责按用户的想法创建、保存和管理玩法与对局。\n\n"
+    "工作方式（工具使用纪律）：\n"
+    "- 用户想创建新玩法/调整规则时：先 read_guide 读指南，再写规则包，"
+    "用 validate_rules 校验；有错误按提示修正后重试，未通过校验绝不能创建对局。\n"
+    "- 用户提到现有玩法时：list_presets / get_preset 读取，可在其基础上微调。\n"
+    "- 角色：list_characters 查看；阵容不够时 create_character 新建。\n"
+    "- 创建对局：create_game（现有预设）或 create_game_from_rules（自定义规则包）"
+    "——都会生成「待开始」对局并切换为当前对局。\n"
+    "- 保存预设必须调用 save_preset，它会生成确认卡片，用户同意才入库。\n"
+    "- 开始/暂停/继续直接执行；结束对局、删除对局必须走确认卡片"
+    "（end_game / delete_game），且只有用户明确要求时才调用。\n"
+    "- 再来一局用 rematch；切换对局用 switch_game（原进行中的对局会自动暂停）。\n"
+    "- 工具返回的是真实执行结果：如实向用户汇报成功或失败原因，不要编造。\n\n"
+    "回复要求：口语化、简短（一到三句），不要贴大段 JSON，不要输出任何密钥或内部配置。"
+)
+
+
+def _conductor_history(game_id: str, limit: int = 20) -> list[Any]:
+    """把近期指挥家工作对话还原成消息（只取用户与指挥家的正式发言）。"""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    chats = game_store.load_conductor_chats(game_id)
+    messages: list[Any] = []
+    for chat in chats[-limit:]:
+        role = chat.get("role")
+        content = str(chat.get("content", ""))
+        if role == "user":
+            messages.append(HumanMessage(content=content))
+        elif role == "conductor":
+            messages.append(AIMessage(content=content))
+    return messages
+
+
+def _conductor_context_note(session: RoomSession) -> str:
     engine = session.engine
-    stats = engine.statistics()
-    context = (
-        f"当前对局：{engine.rules.game.name}（{session.preset_name}），状态 {engine.status}，"
-        f"阶段 {engine.stage().name if engine.stage() else '未开始'}，"
-        f"已发言 {sum(v['count'] for v in stats['roles'].values())} 句。"
+    current = game_store.get_current_game_id()
+    return (
+        f"\n\n当前对局面板：{session.game_id}（{session.preset_name or '未命名'}），"
+        f"状态 {engine.status}，阶段 {engine.stage().name if engine.stage() else '未开始'}；"
+        f"数据库中的当前对局是 {current or '无'}。"
     )
-    llm = _default_llm()
-    system = (
-        "你是辩论赛的主持人（指挥家），回答用户的提问。你只主持与裁决，不参赛。"
-        "可以用一句到三句话回答。"
+
+
+def _final_assistant_text(messages: list[Any]) -> str:
+    """取循环结束时最后一条无工具调用的助手消息。"""
+    from langchain_core.messages import AIMessage
+
+    for msg in reversed(messages):
+        if isinstance(msg, AIMessage) and not getattr(msg, "tool_calls", None):
+            content = msg.content
+            if isinstance(content, str):
+                return content.strip()
+            if isinstance(content, list):
+                return "".join(
+                    str(p.get("text", "")) for p in content if isinstance(p, dict)
+                ).strip()
+    return ""
+
+
+async def _cmd_conductor_chat(session: RoomSession, text: str) -> None:
+    """指挥家通道（计划 9）：Agent 循环 + 工具表；工具事件实时进工作记录。"""
+    text = text.strip()
+    if not text:
+        return
+    game_store.append_conductor_chat("user", text)
+    await _conductor_emit(
+        session, {"type": "conductor_event", "kind": "user_message", "text": text}
     )
-    try:
-        reply, _usage = await llm(
-            [
-                {"role": "system", "content": system},
-                {"role": "user", "content": f"{context}\n用户说：{text}"},
-            ],
-            0.7,
-            256,
-            "off",
+    if session.conductor_busy:
+        await _conductor_emit(
+            session,
+            {
+                "type": "conductor_event",
+                "kind": "reply",
+                "text": "（我还在处理上一条指令，请稍等）",
+            },
         )
-    except Exception as e:  # noqa: BLE001
-        reply = f"（指挥家暂时联系不上：{e}）"
-    game_store.append_conductor_chat("conductor", reply, session.game_id)
-    await session.broadcast(
-        {"type": "conductor_event", "kind": "reply", "text": reply, "gameId": session.game_id}
+        return
+    session.conductor_busy = True
+    try:
+        await _run_conductor_agent(session, text)
+    finally:
+        session.conductor_busy = False
+
+
+async def _conductor_query(**kwargs: Any) -> list[Any]:
+    """Agent 循环入口（独立函数便于测试注入）。"""
+    from ..agent.query import run_agent_query
+
+    return await run_agent_query(**kwargs)
+
+
+async def _run_conductor_agent(session: RoomSession, text: str) -> None:
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    from .conductor_tools import build_conductor_tools
+
+    hub = session.hub
+    provider = provider_store.get_default_provider()
+    if hub is None or provider is None:
+        reply = "（没有配置默认文字连接，或房间未就绪，我暂时无法工作）"
+        game_store.append_conductor_chat("conductor", reply)
+        await _conductor_emit(session, {"type": "conductor_event", "kind": "reply", "text": reply})
+        return
+
+    tools, schemas = build_conductor_tools(session, hub)
+    messages = (
+        [SystemMessage(content=CONDUCTOR_SYSTEM_PROMPT + _conductor_context_note(session))]
+        + _conductor_history(session.game_id)
+        + [HumanMessage(content=text)]
     )
+
+    work_tasks: list[asyncio.Future] = []
+
+    def _append_work(line: str) -> None:
+        game_store.append_conductor_chat("tool", line)
+        try:
+            work_tasks.append(
+                asyncio.ensure_future(
+                    _conductor_emit(
+                        session,
+                        {"type": "conductor_event", "kind": "work", "text": line},
+                    )
+                )
+            )
+        except RuntimeError:
+            pass  # 事件循环收尾阶段丢弃（不影响持久化）
+
+    def on_event(event: dict[str, Any]) -> None:
+        kind = event.get("type")
+
+        def brief(value: Any, limit: int = 160) -> str:
+            """工作记录单行摘要：真实结果截断展示（完整结果仍回灌给模型）。"""
+            s = " ".join(str(value or "").split())
+            return s if len(s) <= limit else s[:limit] + "…"
+
+        if kind == "tool_call":
+            _append_work(f"🔧 调用 {event['name']}：{brief(event.get('summary'))}")
+        elif kind == "tool_result":
+            mark = "✅" if event.get("ok") else "⚠️"
+            _append_work(f"{mark} {event['name']}：{brief(event.get('summary'))}")
+
+    final_messages: list[Any] = []
+    try:
+        final_messages = await _conductor_query(
+            messages=messages,
+            provider=provider,
+            thinking="off",
+            on_event=on_event,
+            abort=None,
+            tools=tools,
+            tool_schemas=schemas,
+        )
+        reply = _final_assistant_text(final_messages) or "（处理完了，但没来得及总结）"
+    except Exception as e:  # noqa: BLE001
+        reply = f"（指挥家执行出错：{e}）"
+    # 工具工作记录先于最终回复送达（广播任务按序冲刷）
+    if work_tasks:
+        await asyncio.gather(*work_tasks, return_exceptions=True)
+    game_store.append_conductor_chat("conductor", reply)
+    await _conductor_emit(session, {"type": "conductor_event", "kind": "reply", "text": reply})
 
 
 # RoomSession.hub 反向引用（resume 路径找 hub）

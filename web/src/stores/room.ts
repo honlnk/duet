@@ -72,6 +72,8 @@ export const useRoomStore = defineStore('room', () => {
   /** 语音输入（计划 8）：增量识别文本 */
   const asrPartial = ref('')
   const lastAsrFinal = ref<AsrFinalMsg | null>(null)
+  /** 指挥家实时流（计划 9）：用户消息 / 工具工作记录 / 回复 */
+  const conductorFeed = ref<Array<{ kind: 'user' | 'work' | 'reply'; text: string }>>([])
 
   const connected = ref(false)
   let ws: WebSocket | null = null
@@ -170,6 +172,11 @@ export const useRoomStore = defineStore('room', () => {
       })
     } else if (type === 'conductor_event') {
       handleConductorEvent(msg)
+    } else if (type === 'game_changed') {
+      // 指挥家创建/切换/再来一局：页面转场到新对局（计划 9）
+      // 转场后旧的实时流已无意义，清空；抽屉会从全局记录回填
+      conductorFeed.value = []
+      if (msg.gameId) connect(String(msg.gameId))
     } else if (type === 'asr_partial') {
       asrPartial.value = String(msg.text ?? '')
     } else if (type === 'asr_final') {
@@ -374,8 +381,17 @@ export const useRoomStore = defineStore('room', () => {
   }
 
   function handleConductorEvent(msg: Record<string, unknown>) {
-    if (msg.kind === 'pending' && msg.pending) {
+    const kind = String(msg.kind ?? '')
+    if (kind === 'pending' && msg.pending) {
       pending.value = msg.pending as VerdictPending
+      return
+    }
+    if (kind === 'reply' && msg.text) {
+      conductorFeed.value.push({ kind: 'reply', text: String(msg.text) })
+    } else if (kind === 'work' && msg.text) {
+      conductorFeed.value.push({ kind: 'work', text: String(msg.text) })
+    } else if (kind === 'user_message' && msg.text) {
+      conductorFeed.value.push({ kind: 'user', text: String(msg.text) })
     }
   }
 
@@ -407,6 +423,7 @@ export const useRoomStore = defineStore('room', () => {
     audioDriven,
     asrPartial,
     lastAsrFinal,
+    conductorFeed,
     connected,
     currentUserRole,
     isActorUserControlled,

@@ -271,11 +271,18 @@ export interface RoomEvent {
   ts: number
 }
 
-/** 裁决待确认 */
+/** 确认卡片（裁决 / 保存预设 / 结束 / 删除，计划 9） */
 export interface VerdictPending {
   id: string
-  kind: 'verdict'
-  payload: { winner: string; reason: string }
+  kind: 'verdict' | 'preset_save' | 'end_game' | 'delete_game'
+  payload: {
+    winner?: string
+    reason?: string
+    preset?: { id: string; name: string }
+    gameId?: string
+    name?: string
+  }
+  summary?: string
 }
 
 /** 房间快照 */
@@ -317,7 +324,7 @@ export interface RoomStatistics {
 /** 指挥家事件 */
 export interface ConductorEvent {
   type: 'conductor_event'
-  kind: 'reply' | 'user_message' | 'pending'
+  kind: 'reply' | 'user_message' | 'pending' | 'work'
   text?: string
   pending?: VerdictPending
   gameId: string
