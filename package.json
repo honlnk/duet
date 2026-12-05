@@ -1,8 +1,8 @@
 {
   "name": "duet",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
-  "description": "Duet — 多智能体自主对话聊天室（后端 server/：Python + FastAPI + LangGraph）",
+  "description": "Duet — AI 陪玩小屋：与 AI 角色团一起进行有规则的语言游戏（后端 server/：Python + FastAPI + LangGraph）",
   "type": "module",
   "scripts": {
     "dev": "run-p -l dev:web dev:server",

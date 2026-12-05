@@ -1,10 +1,10 @@
-# Duet — Docker Compose 一键部署
+# Duet — AI 陪玩小屋 Docker Compose 一键部署
 # 用法：
 #   1. docker compose up -d --build
 #   2. 浏览器访问 http://localhost:23892
-#   3. 在页面右上角「Provider」中配置 API Key / 模型 / 协议（支持 OpenAI 兼容 / Responses / Anthropic / Gemini）
+#   3. 在页面右上角「服务设置」中配置四类服务连接（文字模型 / 语音合成 / 语音识别 / 生图）
 #
-# 说明：API Key、模型、价格等凭证全部通过页面 Provider 管理维护，
+# 说明：服务密钥与模型全部通过页面「服务设置」维护，
 # 落盘到 DATA_DIR 下的 providers.json，无需在环境变量中配置。
 services:
   duet:

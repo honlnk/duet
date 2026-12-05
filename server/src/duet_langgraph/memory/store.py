@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -154,18 +154,57 @@ class MemoryStore:
         if len(mem.messages) <= keep:
             return False
         old_part = mem.messages[:-keep]
-        recent = mem.messages[-keep:]
         digest = ""
         if self.summarizer is not None:
-            transcript = "\n".join(
-                (m.content if m.role == "user" else f"（我说）{m.content}") for m in old_part
-            )
             try:
-                digest = self.summarizer(role_id, transcript)
+                digest = self.summarizer(role_id, self._transcript(old_part))
             except Exception as e:  # noqa: BLE001 - 摘要失败不中断比赛
                 logger.warning("[memory] 角色 %s 摘要失败：%s", role_id, e)
                 return False
-        mem.summary = (f"{mem.summary}\n" if mem.summary else "") + digest
+        self._apply_compression(role_id, old_part, digest, keep)
+        return True
+
+    async def compress_async(
+        self,
+        role_id: str,
+        *,
+        summarize: Callable[[str, str], Awaitable[str]],
+        keep_recent: int | None = None,
+    ) -> bool:
+        """异步摘要版压缩（房间流水线用：摘要是一次模型调用）。"""
+        mem = self.memory_of(role_id)
+        keep = keep_recent if keep_recent is not None else self.protect_recent
+        if len(mem.messages) <= keep:
+            return False
+        old_part = mem.messages[:-keep]
+        try:
+            digest = (await summarize(role_id, self._transcript(old_part))).strip()
+        except Exception as e:  # noqa: BLE001 - 摘要失败不中断比赛
+            logger.warning("[memory] 角色 %s 摘要失败：%s", role_id, e)
+            return False
+        if not digest:
+            return False
+        self._apply_compression(role_id, old_part, digest, keep)
+        return True
+
+    @staticmethod
+    def _transcript(messages: list[MemoryMessage]) -> str:
+        return "\n".join(
+            (m.content if m.role == "user" else f"（我说）{m.content}") for m in messages
+        )
+
+    def _apply_compression(
+        self,
+        role_id: str,
+        old_part: list[MemoryMessage],
+        digest: str,
+        keep: int,
+    ) -> None:
+        mem = self.memory_of(role_id)
+        recent = mem.messages[-keep:]
+        # 摘要为空也允许丢弃（无摘要器时的纯裁剪口径）
+        if digest:
+            mem.summary = (f"{mem.summary}\n" if mem.summary else "") + digest
         mem.last_summarized_count += len(old_part)
         mem.messages = list(recent)
         mem.pending_chars = sum(m.chars for m in recent)

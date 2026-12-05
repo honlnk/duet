@@ -77,6 +77,14 @@ CREATE TABLE IF NOT EXISTS directives (
     status TEXT NOT NULL,
     created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS role_memories (
+    game_id TEXT NOT NULL,
+    role_id TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    summarized_count INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (game_id, role_id)
+);
 CREATE INDEX IF NOT EXISTS idx_events_game ON events (game_id, seq);
 CREATE INDEX IF NOT EXISTS idx_pendings_game ON pendings (game_id, status);
 CREATE INDEX IF NOT EXISTS idx_directives_game ON directives (game_id, status);
@@ -250,6 +258,8 @@ def delete_game(game_id: str) -> tuple[bool, str | None]:
         conn.execute("DELETE FROM games WHERE id = ?", (game_id,))
         conn.execute("DELETE FROM events WHERE game_id = ?", (game_id,))
         conn.execute("DELETE FROM pendings WHERE game_id = ?", (game_id,))
+        conn.execute("DELETE FROM directives WHERE game_id = ?", (game_id,))
+        conn.execute("DELETE FROM role_memories WHERE game_id = ?", (game_id,))
         conn.commit()
     return True, None
 
@@ -385,6 +395,36 @@ def load_conductor_chats(game_id: str | None = None, limit: int = 100) -> list[d
             (limit,),
         ).fetchall()
     return [{"role": r["role"], "content": r["content"], "ts": r["ts"]} for r in reversed(rows)]
+
+
+# ----------------------------- 角色记忆摘要（阶段 11） -----------------------------
+
+
+def save_role_memory(game_id: str, role_id: str, *, summary: str, summarized_count: int) -> None:
+    """保存单个角色的压缩摘要（消息本身由事件流重建，摘要必须落库）。"""
+    conn = _get_conn()
+    with _lock:
+        conn.execute(
+            "INSERT INTO role_memories (game_id, role_id, summary, summarized_count, updated_at)"
+            " VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT (game_id, role_id) DO UPDATE SET"
+            " summary=excluded.summary, summarized_count=excluded.summarized_count,"
+            " updated_at=excluded.updated_at",
+            (game_id, role_id, summary, summarized_count, _now()),
+        )
+        conn.commit()
+
+
+def load_role_memories(game_id: str) -> dict[str, dict[str, Any]]:
+    conn = _get_conn()
+    rows = conn.execute(
+        "SELECT role_id, summary, summarized_count FROM role_memories WHERE game_id = ?",
+        (game_id,),
+    ).fetchall()
+    return {
+        r["role_id"]: {"summary": r["summary"], "summarizedCount": r["summarized_count"]}
+        for r in rows
+    }
 
 
 # ----------------------------- 编排指示（阶段 10） -----------------------------

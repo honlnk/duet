@@ -1,267 +1,194 @@
-# Duet ♪ 多角色自主对话聊天室
+# Duet · AI 陪玩小屋
 
-> 给 2~10 个 AI 一个话题与各自的身份，让它们自己聊起来。
-> 聊天室走固定策略的对话循环；右下角「导演助手」是真正的 Agent Loop——用对话直接增删改查你的角色 / 话题 / 世界观与关系。
-> 支持轮数/时长上限、无限对话手动停止、长对话自动压缩记忆。
-> 每个 AI 各自维护独立的上下文记忆，互不混淆身份。
+> 和一群 AI 角色按规则玩语言游戏：你既可以接管一个角色亲自下场，也可以当指挥家创建玩法、组织角色、调整现场并看完整场比赛。
+>
+> 首个完整游戏是四对四辩论赛；同一套运行层也支持通过规则包扩展出新的语言游戏。
 
-![status](https://img.shields.io/badge/status-v2.0%20ready-green) ![characters](https://img.shields.io/badge/characters-2~10-orange) ![provider](https://img.shields.io/badge/provider-OpenAI%20%7C%20Anthropic%20%7C%20Gemini-blue) ![backend](https://img.shields.io/badge/backend-Python%20%2B%20FastAPI%20%2B%20LangGraph-3776ab) ![css](https://img.shields.io/badge/Tailwind-v4-38bdf8)
+![status](https://img.shields.io/badge/status-v3.0.0-green) ![game](https://img.shields.io/badge/game-debate-orange) ![backend](https://img.shields.io/badge/backend-Python%20%2B%20FastAPI%20%2B%20LangGraph-3776ab) ![frontend](https://img.shields.io/badge/frontend-Vue%203%20%2B%20Vite-42b883)
 
-> **v2.0**：后端由 TypeScript 重写为 **Python 3.12 + FastAPI + LangGraph**（`server/`）。功能与契约对齐 TS 版，另新增 `scheduling: "llm"` 模型选人调度；**历史会话不迁移**（详见下文「v1 → v2 升级说明」）。此前各版本的设计与施工资料已集中归档，见 [文档索引](docs/README.md)。
+## 这是什么
 
-## ✨ 功能特性
+Duet 不是「几个 AI 围绕话题无限聊天」，而是一间有舞台、有规则、有进度、有结果的小屋：
 
-- **一键启动多角色对话**：输入话题 + 2~10 个角色身份设定，点击开始即按 A→B→C→…→A 顺序自动轮流对话；也可设 `scheduling: "llm"` 让模型按对话内容决定下一位发言者。
-- **流式输出**：逐字打字效果，实时看到 AI 的发言。
-- **多 Provider / 多协议模型管理**：
-  - 支持 **OpenAI 兼容 / Responses / Anthropic / Gemini** 四种协议，每个角色可各自绑定不同 Provider 与模型；
-  - 在页面内可视化维护 API Key、模型、价格，按需「获取列表」拉取上游模型；
-  - 单价 / 缓存命中 / 缓存写入分维度计费，支持 CNY/USD/EUR 并按在线汇率换算。
-- **自定义颜色标识**：每个角色可指定 6 种预设色（蓝/粉/绿/琥珀/紫/青）或任意 `#hex` 自定义色，气泡、头像、强调条自动着色，长对话中一眼区分发言者。
-- **模板复用**：把常用的角色设定（名字 + persona）、话题和世界观保存为模板，新建对话时一键套用，在「设置」页集中管理。
-- **导演助手（Agent Loop）**：右下角机器人挂件打开弹框聊天，模型可调用 12 个内置工具对资产库做**真实的增删改查**（角色 / 话题 / 世界观模板 + 有向角色关系），工具调用过程内联展示、可展开看参数与结果；改动即时同步到设置页与关系画布。
-- **资产库服务端化**：模板与关系统一落盘 `library.json`（与 `providers.json` 平级）。
-- **灵活的停止条件**：
-  - 设置「对话轮数上限」按轮停止；
-  - 设置「持续时间上限」到点停止；
-  - 不设置则**无限对话**，随时点「停止」立即中断（中断当前流式请求）。
-- **独立的长记忆**（参考 SillyTavern Summarize 机制）：
-  - 每个角色各自维护独立的 messages 与 summary，物理隔离，身份不串；
-  - 每 N 轮自动触发**第一人称视角摘要**压缩上下文；
-  - 滑动窗口保留最近若干条原始消息。
-- **成本可控**：右侧详情面板显示累计 token 与估算成本；全局硬熔断兜底（默认 ≤ 200 轮 / 2 小时）。
-- **持久化与崩溃恢复**：每条消息同步落盘（SQLite），关闭浏览器重开历史仍在；进程崩溃重启后自动恢复，LangGraph checkpointer 支持会话续跑。
-- **多种部署形态**：源码本地运行、`npx @honlnk/duet` 一键启动（npm 包内嵌 Python wheel）、Docker 容器部署，任选其一。
+- **亲自陪玩**：双击任意角色接管发言，用文字或麦克风说你想说的话，角色记忆与比赛进度继续推进。
+- **经营游戏**：不直接参赛，和右下角的「指挥家」对话，让它创建对局、保存玩法、开始/暂停比赛、主持发言、下发编排指示，甚至生成新的角色立绘和舞台背景。
 
-## 🚀 快速开始
+所有角色共享同一套身份、记忆、事件与规则，区别只在于「当前由谁控制这个角色」。内置两套四对四辩论玩法，也可以让指挥家按你的想法写一份新规则包，校验通过后直接开局。
 
-### 1. 源码开发模式
+## 功能一览
 
-需 [uv](https://docs.astral.sh/uv/)（Python）与 pnpm（前端）：
+- **小屋舞台**：场景背景、八名辩手立绘、逐句文字气泡、右下主持气泡、暂停/阶段横幅；语音合成后由音频驱动文字揭示，暂停即冻结。
+- **完整对局流程**：开场主持 → 立论 → 攻辩 → 自由辩论 → 总结 → 裁决提案 → 用户确认 → 宣布结果；事件流按阶段留档，可在后台复盘。
+- **角色团与角色库**：默认八名辩手各有性格、职责与音色；角色库可查看阵容与素材，指挥家也能新建角色。
+- **两种参与方式**：文字接管（受本阶段额度字数限制，低额提醒、到上限自动发送）与语音输入（16kHz 采集、流式识别、剩余秒数自动停止）。
+- **独立角色记忆**：每个角色只记住自己看得到的内容；自己发言记为「我说」，他人发言带名字前缀。上下文接近容量时按角色单独压缩成第一人称摘要，摘要落库、重启可恢复。
+- **指挥家 Agent**：27 个工具覆盖玩法/对局/角色/主持/编排/生图/服务查询。写入类操作声明「用户要求 / 指挥家提出」，系统按权限直接执行或弹确认卡片；同意后按卡片记录的原始调用执行，不同意则记录意见不执行。
+- **主持发言与编排指示**：主持发言是真实事件，进入角色记忆；编排指示只影响后续发言上下文，支持按行动次数、阶段、事件或手动撤销结束，并在舞台顶部显示。
+- **生图**：指挥家可按要求生成角色立绘（透明背景）与小屋背景，生成后立即应用并保存到素材库。
+- **后台复盘**：对局列表只显示名称与状态，已结束可删除；详情左侧按阶段查看事件或切换任一角色视角（消息、关键事实、摘要），右侧查看阶段、阵营、角色余额、统计与编排指示。
+- **四类服务**：文字模型、语音合成、语音识别、生图分别配置连接与默认项；密钥只存在后端，指挥家与前端都读不到明文。
+
+## 快速开始
+
+### 1. 源码开发
+
+需要 [uv](https://docs.astral.sh/uv/)（Python 3.12）与 pnpm：
 
 ```bash
-pnpm install                 # 前端依赖
-cd server && uv sync && cd ..   # 后端依赖
-pnpm dev                     # 前后端并行：vite 46738 + uvicorn 23892
+pnpm install
+cd server && uv sync && cd ..
+pnpm dev
 ```
 
-开发模式前后端分离：后端 `http://localhost:23892`（仅 API/WebSocket），前端由 vite 独立托管在 **`http://localhost:46738`**（`/api`、`/ws` 自动反代，支持热更新）。
+开发模式前后端分离：后端 `http://localhost:23892`（API/WebSocket），前端 Vite 在 **`http://localhost:46738`**（自动反代 `/api`、`/ws`，支持热更新）。
 
-### 2. 配置 Provider（API Key / 模型）
-
-启动后首次访问，页面会提示尚未配置 Provider。点击右上角「设置」打开管理面板，添加你的第一个 Provider：
-
-- 选择**协议**：OpenAI 兼容（含 DeepSeek）/ Responses / Anthropic / Gemini；
-- 填写 **API Key、Base URL、模型名**，可点「获取列表」从上游拉取可用模型；
-- 可选填**价格**（输入 / 输出 / 缓存命中 / 缓存写入，支持 CNY/USD/EUR 并按在线汇率换算），留空则用内置兜底单价估算成本。
-
-第一条 Provider 会自动成为默认。之后在「高级设置」里可给每个角色各自绑定不同 Provider。配置落盘到 `DATA_DIR/providers.json`。
-
-> API Key 仅存在后端，前端不直接调用任何模型 API。
-
-### 3. 生产部署
-
-三种形态，按需选择。环境变量均为**可选**，API Key / 模型 / 价格等凭证一律通过页面 Provider 面板维护。
-
-#### 形态 A：源码部署（本地或服务器）
+### 2. 生产模式（单进程）
 
 ```bash
-pnpm build                        # 构建前端到 server 包内 public/
-cd server && uv run duet-langgraph   # 单进程托管 前端 + API + WebSocket
+pnpm build                        # 前端构建到 server 包内 public/
+cd server && uv run duet-langgraph   # 托管前端 + API + WebSocket
 ```
 
-生产模式启动后自动打开浏览器；通过 `PORT` 环境变量改端口。
+默认端口 23892，启动后会尝试打开浏览器；`PORT` 可改端口。
 
-#### 形态 B：npm 包（npx 一键启动，无需 clone 源码）
+### 3. npm 包
 
 ```bash
-npx @honlnk/duet        # 或 npm i -g @honlnk/duet && duet-chat
+npx @honlnk/duet
+# 或 npm i -g @honlnk/duet && duet-chat
 ```
 
-- 唯一前置 [uv](https://docs.astral.sh/uv/)（`brew install uv` 或 `curl -LsSf https://astral.sh/uv/install.sh | sh`）：npm 包是「薄壳启动器 + 内嵌 Python wheel」，由 uv 准备 Python ≥3.12 运行环境，**无需预装 Python**；首次运行下载依赖后缓存，二次启动秒级；
-- wheel 内置前端构建产物，开箱即用，启动后自动打开浏览器；
-- 数据默认落盘 `~/.duet/`（与 v1 一致），可用 `DATA_DIR` 改到其他目录；
-- Python 原生安装形态 `uvx duet-langgraph` 为可选路线（见 `.github/workflows/release-pypi.yml`，需先发布 PyPI）。
+npm 包是「薄壳启动器 + 内嵌 Python wheel」，唯一前置是 [uv](https://docs.astral.sh/uv/)（`brew install uv` 或 `curl -LsSf https://astral.sh/uv/install.sh | sh`），无需预装 Python。数据默认落在 `~/.duet/`。
 
-#### 形态 C：Docker（容器化部署）
+### 4. Docker
 
 ```bash
-# 方式一：docker run（构建上下文须为仓库根）
+# 构建上下文须为仓库根
 docker build -f server/Dockerfile -t duet .
 docker run -d -p 23892:23892 -v duet-data:/data duet
 
-# 方式二：docker compose（推荐，配置已写在 docker-compose.yml）
+# 或直接 compose
 docker compose up -d --build
 ```
 
-- 三阶段构建（前端 → Python wheel → 运行层），运行镜像仅含 venv，非 root 用户，内置健康检查（`/api/health`）；
-- 会话数据与 `providers.json` 通过卷（`/data`）持久化，容器删除重建后仍在。
+三阶段构建（前端 → Python wheel → 运行层），运行镜像非 root、带健康检查；数据通过 `/data` 卷持久化。
 
-#### 配置项
+## 配置四类服务
 
-| 环境变量 | 默认 | 说明 |
+启动后打开页面右上角「服务设置」，按类别维护连接：
+
+| 类别 | 用途 | 默认协议/接口 | 备注 |
+|---|---|---|---|
+| 文字模型 | 辩手发言、主持、裁决、指挥家 Agent、记忆摘要 | OpenAI 兼容 / Responses / Anthropic / Gemini | 建议选支持较长上下文的模型；Agent 单步最多 4096 输出 token |
+| 语音合成 | 角色发言配音 | 豆包语音合成 3.0 或 2.0 | 音色随角色配置与代际映射；未配置时按文字节奏展示 |
+| 语音识别 | 玩家麦克风输入 | 豆包流式语音识别 2.0 | 采样率 16000、16 位、单声道；识别失败保留已识别文字 |
+| 生图 | 指挥家生成角色立绘与背景 | 火山方舟 Seedream | 模型 ID 必须带日期后缀，透明背景需 5.5 |
+
+每类可配置多条连接，其中一条设为默认；表单内可「测试连接」并试听合成音色。密钥、访问令牌只保存在后端数据目录的 `providers.json`，列表接口返回打码值，指挥家的服务查询工具也拿不到密钥。
+
+### 获取字节服务凭证
+
+| 服务 | 控制台 | 要做的事 |
 |---|---|---|
-| `PORT` | `23892` | 服务端口 |
-| `DATA_DIR` | 源码跑为仓库 `data/`，安装形态为 `~/.duet`（Docker 为 `/data`） | 数据根目录（`sessions/`、`providers.json`、`library.json` 均在其下） |
-| `DUET_ENV` | 开发 `development` / 入口 `production` | 生产模式托管前端静态产物并自动开浏览器 |
-| `DUET_STATIC_DIR` | 包内 `public/` | 前端构建产物目录（一般无需设置） |
-| `ABSOLUTE_MAX_ROUNDS` | `200` | 全局硬熔断轮数 |
-| `ABSOLUTE_MAX_DURATION_SEC` | `7200` | 全局硬熔断时长（秒） |
-| `REQUEST_TIMEOUT_MS` | `30000` | 单次 AI 调用超时（毫秒） |
+| 生图 | 火山方舟控制台 | 创建 API Key；开通 Seedream 模型（如 `doubao-seedream-5-5-261028`，ID 需带日期后缀） |
+| 语音合成 / 识别 | 豆包语音新版控制台 | 创建 API Key；开通语音合成（3.0 或 2.0）与流式语音识别 2.0；分别领取试用额度 |
 
-完整配置见 [`.env.example`](./.env.example)。
+在「服务设置」中选好类别、填入接口地址、API Key、模型/资源标识后保存并测试。凭证不进入环境变量，也不需要写进代码或配置文件。
 
-## 📖 使用说明
+## 使用方式
 
-### 基本用法
+1. **开局**：小屋右上「游戏库」选择内置玩法创建对局；或对指挥家说「帮我做一个 2 对 2 快速辩论」，它会读指南、写规则包、校验并创建待开始对局。
+2. **开赛**：点「开始比赛」。主持开场后进入第一阶段，角色按规则依次发言；可随时暂停/继续。
+3. **亲自下场**：双击某个角色接管，等轮到它时在底部发言框输入文字，或按住麦克风说话；确认发送后比赛继续。再次双击可交还 AI。
+4. **指挥家**：右下「指挥家」打开工作抽屉。可以直接提要求（创建/切换/结束对局、保存预设、主持发言、编排指示、生成形象或背景），也可以让它自行判断；写入类操作会按权限直接执行或弹出确认卡片，卡片上可附不同意意见。
+5. **看现场**：舞台顶部显示生效中的编排指示（对象与时效）；右下显示主持发言；底部显示当前行动者与阶段进度。
+6. **复盘**：小屋「对局列表」进入后台。列表只显示玩法名称，已结束的对局可删除；详情左侧按阶段查看事件流，切到「角色视角」可看某个角色记得的消息、配额/阶段等关键事实与记忆摘要。
 
-1. **话题**：从「话题」下拉中选用一个话题模板（可在「设置」页提前维护）。
-2. **角色设定**：每个角色从模板列表中选择身份设定（名字 + persona）。可添加 2~10 个，模板可在「设置」页集中管理。
-3. **开始**：点击「开始对话」，A 先发言，B 接力，C 继续……自动循环回到 A。
-4. **停止**：随时点「停止」立即中断（会保留已生成的部分消息）。
-5. **重置**：清空当前界面，重新开始设置。
-
-### 高级设置
-
-| 参数 | 说明 | 默认值 |
-|---|---|---|
-| 每个角色的 Provider | 分别绑定各角色使用的 Provider | 默认 Provider |
-| 温度 | 生成多样性 | `0.7` |
-| 对话轮数上限 | 留空=无限（仍受全局熔断） | 空（无限）|
-| 持续时间上限(秒) | 留空=无限 | 空（无限）|
-| 每 N 轮触发摘要 | 摘要压缩频率 | `10` |
-| 压缩后保留最近消息数 | 滑动窗口大小 | `8` |
-
-> Provider（含 API Key、协议、模型、价格）在页面右上角「设置」面板统一管理，详见上文「配置 Provider」。
-
-### 模板管理
-
-在「设置」页可维护三类模板与关系（也可直接让导演助手用对话维护）：
-
-- **角色模板**：保存常用的名字 + persona，新建对话时一键填入，无需重复粘贴长设定。
-- **话题模板**：保存常用讨论话题，下次直接选用。
-- **世界观模板**：保存场景设定，会话创建时注入。
-- **角色关系**：关系画布中连线编辑，关系是**有向**的（A→B 与 B→A 各写一条视角描述），新建会话时自动按模板注入。
-
-### 导演助手（Agent Loop）
-
-右下角机器人按钮 → 弹框聊天。与聊天室的固定轮转策略不同，这是一个**真正的工具调用 Agent 循环**：
-
-1. 你用自然语言下指令（如「帮我建一个角色：林小雨，大学生，性格内向」）；
-2. 模型决定调用哪个工具（`upsert_character_template` 等 12 个），参数与执行结果以内联工具行展示；
-3. 工具结果回灌给模型，它继续下一步或口头确认收尾；
-4. 任何写操作（`mutated`）都会即时刷新前端的模板 / 关系缓存——设置弹窗、关系画布同步更新。
-
-安全设计：Agent 只能调用封装好的内存工具（永远接触不到文件系统与任意代码）；单轮最多 30 次 LLM 调用防死循环；会话态仅存内存（2 小时空闲过期，刷新页面即新会话）。
-
-### 右侧详情面板（Inspector）
-
-会话详情页右侧的 Inspector 面板汇总本次对话的运行状态与统计，默认展开，可一键收起：
-
-- 状态徽章：待机 / 对话中 / 已停止 / 已完成 / 错误
-- 轮次：当前 round / 上限（∞ 表示无限）
-- 时长：剩余时间或已运行时间
-- **成本**：累计 token 数 + 估算成本（货币符号跟随默认 Provider 的币种：¥ / $ / 代码前缀）
-- 各角色信息：名称、颜色标识、绑定的 Provider
-- 缓存命中率、合计字符数等细项
-
-## 🏗️ 技术架构
+## 技术架构
 
 | 层 | 选型 |
 |---|---|
-| 后端 | **Python 3.12 + FastAPI + uvicorn**，编排用 **LangGraph StateGraph**（AsyncSqliteSaver checkpointer） |
-| AI 调用 | langchain 官方 model 类（openai / openai-responses / anthropic / gemini），thinking_config 原样透传 |
-| 前端 | **Vue 3.5 + TypeScript + Pinia + Tailwind CSS v4** + Vite |
-| 持久化 | SQLite（会话真源 `duet.db` + 图状态 `checkpoints.db` 分文件）；Provider 凭证 `providers.json`、资产库 `library.json`、导演助手聊天历史 `agent-chats.json` |
-| 包管理 | pnpm workspace（`web`）+ uv（`server`） |
-
-### 双 Loop 架构（核心）
-
-项目有两条独立的模型驱动循环。
-
-**对话循环**（主图，`server/src/duet_langgraph/graph/`）：聊天室用。LangGraph 状态图按轮调度，各角色以独立视角续写发言，无工具调用：
+| 后端 | Python 3.12 + FastAPI + uvicorn |
+| 规则与对局 | 自研规则引擎：规则包解析/校验、阶段状态机、额度、行动权、接管、裁决与快照恢复 |
+| 模型接入 | LangGraph Agent 循环（指挥家）+ 统一的文字模型调用（辩手/主持/裁决/摘要） |
+| 前端 | Vue 3 + TypeScript + Pinia + Tailwind CSS v4 + Vite |
+| 持久化 | SQLite（对局、事件、角色摘要、待确认、编排指示、指挥家工作对话）、`providers.json`、`library.json`、素材目录 |
+| 实时通道 | 单一 WebSocket 房间通道：快照、事件、展示指令、音频、识别、指挥家事件与确认卡片 |
 
 ```mermaid
-flowchart TB
-    START(("START")) --> check_stop["check_stop<br/>停止/轮次/时长判定"]
-    check_stop -- "继续" --> summarize_memory["summarize_memory<br/>滚动摘要"]
-    check_stop -- "结束分支" --> finish["finish<br/>广播 finished"]
-    summarize_memory --> build_context["build_context<br/>角色视角上下文"]
-    build_context --> character_reply["character_reply<br/>流式生成（退避重试）"]
-    character_reply --> post_reply["post_reply<br/>落盘 + 统计 + 热合并"]
-    post_reply --> select_speaker["select_speaker<br/>round-robin 或 llm 选人"]
-    select_speaker --> check_stop
-    finish --> END(("END"))
+flowchart LR
+    UI["小屋前端"] -- "WebSocket 房间通道" --> Room["房间流水线"]
+    Room --> Engine["规则引擎"]
+    Room --> Memory["角色记忆"]
+    Room --> TTS["语音合成"]
+    Room --> ASR["语音识别"]
+    Room --> Conductor["指挥家 Agent"]
+    Conductor --> Tools["27 个工具"]
+    Tools --> Store["对局库 / 资产库"]
+    Tools --> Image["生图"]
+    Engine --> Store
+    Memory --> Store
 ```
 
-**Agent 循环**（`server/src/duet_langgraph/agent/`）：导演助手用。标准 tool-use 循环——模型返回 `tool_calls` → 执行工具 → 结果回灌 → 继续下一轮，直到模型给出纯文本收尾；SSE 输出 6 类事件（`delta` / `tool_call` / `tool_result` / `assistant` / `done` / `error`）。
+房间流水线负责「生成 → 截断暂存 → 展示开始提交 → 展示结束推进」；指挥家通过工具真实修改规则、角色、对局、主持与现场，所有工具结果都会回灌给模型自纠并写入工作记录。
 
-### 多角色独立记忆设计（核心）
+## 环境变量
 
-每个角色维护**自己视角**的 messages 数组，彼此物理隔离。同一轮对话在三个视角中的形态：
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `PORT` | `23892` | 服务端口（0 = 自动分配） |
+| `DATA_DIR` | 源码为仓库 `data/`，安装形态为 `~/.duet`，Docker 为 `/data` | 数据根目录 |
+| `DUET_ENV` | 开发 `development` / 入口 `production` | 生产模式托管前端静态产物 |
+| `DUET_STATIC_DIR` | 包内 `public/` | 前端构建产物目录（一般无需设置） |
+| `REQUEST_TIMEOUT_MS` | `30000` | 单次模型请求超时（毫秒） |
 
-| 消息 | A 的视角 | B 的视角 | C 的视角 |
-|---|---|---|---|
-| A 的发言 | `assistant`（自己说的） | `user`（`[A]: …` 前缀） | `user`（`[A]: …` 前缀） |
-| B 的发言 | `user`（`[B]: …` 前缀） | `assistant`（自己说的） | `user`（`[B]: …` 前缀） |
-| C 的发言 | `user`（`[C]: …` 前缀） | `user`（`[C]: …` 前缀） | `assistant`（自己说的） |
-| 摘要 | system（A 视角第一人称） | system（B 视角第一人称） | system（C 视角第一人称） |
+完整示例见 [`.env.example`](./.env.example)。密钥不在环境变量中，统一通过页面服务设置维护。
 
-- 自己说的话在自己的视角是 `assistant`，在其他人的视角是带 `[名字]:` 前缀的 `user`；
-- 摘要各自生成，以**第一人称**撰写（"我"、"对方们"），避免身份混淆；
-- 对方的思维链（`reasoning_content`）绝不进入自己的上下文。
+## 数据目录
 
-### 轮次定义（N 角色场景）
+| 文件/目录 | 内容 |
+|---|---|
+| `providers.json` | 四类服务连接（含密钥，仅后端读取） |
+| `library.json` | 玩法预设、角色库 |
+| `games.db` | 对局、事件流、角色记忆摘要、待确认、编排指示、指挥家工作对话 |
+| `materials/` | 角色立绘、背景等素材 |
 
-- **1 轮（round）= N 个角色各发言一次 = N 条 message**（N = 角色数量）。
-- `round = floor(messageCount / characters.length)`。
-- 「对话轮数上限」「摘要频率」均按 round 计。
+删除对局会一并清理该局的事件、待确认、编排指示与角色摘要。素材作为独立资产保留，可在角色库/游戏库复用。
 
-## 📁 项目结构
+## 项目结构
 
 ```
 duet/
-├── docs/                  # 文档索引与历史资料归档
-├── server/             # 后端（Python + FastAPI + LangGraph）
-│   └── src/duet_langgraph/
-│       ├── agent/         # Agent Loop：工具表 / 执行 / 循环 / 会话态 / 提示词
-│       ├── ai/            # langchain model 构造 + prompt 模板 + usage 归一化
-│       ├── graph/         # 主对话图：StateGraph 节点 + AsyncSqliteSaver checkpointer
-│       ├── memory/        # 上下文管理 + 摘要器（第一人称视角）
-│       ├── store/         # 会话（SQLite）+ Provider 凭证 + 资产库持久化
-│       ├── routes/        # REST 路由（含 /api/agent/chat SSE、/api/templates 等）
-│       ├── ws/            # WebSocket 对话循环入口 + 运行时
-│       └── main.py        # 应用工厂 + duet-langgraph 控制台入口
-├── web/                   # 前端（Vue 3 + TS + Pinia + Tailwind v4 + Vite）
-├── packaging/npm/         # @honlnk/duet npm 包（薄壳启动器 bin/ + CI 发布时放入内嵌 wheel）
-├── site/                  # 门户页（GitHub Pages）
-├── docker-compose.yml     # 一键起（构建上下文=仓库根，Dockerfile 在 server/）
-└── pnpm-workspace.yaml
+├── server/src/duet_langgraph/
+│   ├── engine/        # 规则引擎：规则包、校验、状态机、指南
+│   ├── memory/        # 角色独立记忆与压缩
+│   ├── ws/            # 房间流水线、WebSocket 协议、指挥家工具
+│   ├── agent/         # Agent 循环
+│   ├── ai/            # 文字/语音/识音/生图客户端与发言生成
+│   ├── store/         # SQLite、服务连接、资产库、素材
+│   └── routes/        # REST 路由
+├── server/tests/      # pytest
+├── web/               # Vue 3 前端
+├── packaging/npm/     # @honlnk/duet npm 薄壳
+├── docs/              # 文档索引、产品设计与开发计划
+└── docker-compose.yml
 ```
 
-## ⚠️ 注意事项
+## 已知边界
 
-- **无限对话会产生持续 API 费用**，请留意右侧详情面板的 token 与成本统计，及时停止。
-- 全局熔断默认 200 轮 / 2 小时，可通过环境变量调整。
-- API Key 仅存在后端（落盘到 `providers.json`），前端不直接调用任何模型 API。
-- 模型返回的思维链（`reasoning_content`）仅用于后端调试，不会展示给前端，也不会进入其他角色的上下文。
+- 首个游戏是辩论赛；其他语言游戏需要按[规则包格式说明](docs/规则包格式说明.md)编写规则包，暂不内置第二种玩法。
+- 同一时刻只运行一场当前对局；切换对局会自动暂停原对局。
+- 语音与生图的用量不计入金额统计；模型 token 计费以文字服务为准。
+- 浏览器自动播放受策略限制，音频在用户点击「开始比赛」后初始化。
 
-## 📦 v1 → v2 升级说明（TS → Python）
+## 文档
 
-| 项 | 说明 |
-|---|---|
-| 历史会话 | **不迁移**。TS 版会话存 JSON 文件、Python 版存 SQLite，升级后旧会话不可见 |
-| `providers.json` / `library.json` | **可直接拷贝**到新数据目录继续用（格式兼容） |
-| pacing 阅读节奏 | 后端不再实现（前端开关保留，切换无后端效果） |
-| `scheduling: "llm"` | 新增：建会话或 PATCH config 设置后由模型选下一位发言者 |
-| 启动方式 | 命令不变：`npx @honlnk/duet`（v2 内嵌 Python wheel，新增 uv 前置）；`npx @honlnk/duet@1` 可继续用 v1 |
+- [文档索引](docs/README.md)
+- [开发计划与施工日志](docs/开发计划-AI陪玩小屋.md)
+- [规则包格式说明](docs/规则包格式说明.md)
+- [后端说明](server/README.md)
+- [npm 包说明](packaging/npm/README.md)
 
-## 📚 文档
-
-- [门户页](https://duet.honlnk.com/) — 项目介绍与快速开始（`site/`，由 GitHub Actions 自动发布）
-- [文档索引](docs/README.md) — 当前使用说明与历史资料入口
-- [v2 重构前文档归档](docs/archive/v2-pre-refactor/README.md) — 旧需求、设计、计划、调研、审核与施工记录；不代表当前实现或后续重构范围
-
-## 📜 License
+## License
 
 MIT

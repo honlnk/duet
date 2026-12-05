@@ -339,6 +339,29 @@ export interface RoomStatistics {
   verdictReason: string | null
 }
 
+/** 对局详情：单个角色的可见视角（阶段 11） */
+export interface GameRoleView {
+  gameId: string
+  role: { id: string; name: string; faction: string; factionName: string; duty: string }
+  topic: string
+  status: string
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>
+  summary: string
+  keyFacts: {
+    stage: string
+    stageTask: string
+    quotaLeftSec: number
+    allowedChars: number
+    controller: string
+    stageTotalSec: number | null
+    winner: string | null
+    compressed: boolean
+    totalMessages: number
+    directives: string[]
+  }
+  directives: DirectiveItem[]
+}
+
 /** 指挥家事件 */
 export interface ConductorEvent {
   type: 'conductor_event'

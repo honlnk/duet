@@ -513,8 +513,7 @@ class RoomHub:
         engine = _engine_from_snapshot(rules, snap_dict)
         memory = MemoryStore()
         _wire_memory(memory, engine)
-        # 从事件流重建记忆（重启后记忆随之重建；摘要阶段 4 的压缩在快照里不携带，
-        # 事件完整重建口径一致）
+        # 从事件流重建记忆（重启后记忆随之重建；压缩摘要另存 role_memories，见下方恢复）
         session = RoomSession(game_id, engine, memory)
         session.preset_name = row["preset"]
         session.rules_json = row["rules_json"]
@@ -523,6 +522,9 @@ class RoomHub:
         has_background = bool(background and material_store.get_material(background))
         session.background_id = background if has_background else "background-room"
         session.topic = str(snap_dict.get("topic") or "")
+        # 从事件流重建角色记忆；压缩摘要从 role_memories 恢复（摘要覆盖的消息从头部丢弃）
+        memory.commit_events([GameEvent(**e) for e in game_store.load_events(game_id)])
+        _restore_memory_summaries(session, game_store.load_role_memories(game_id))
         _attach_hub(self, session)
         self.sessions[game_id] = session
         return session
@@ -547,6 +549,17 @@ def _wire_memory(memory: MemoryStore, engine: GameEngine) -> None:
     )
 
 
+def _restore_memory_summaries(session: RoomSession, saved: dict[str, dict[str, Any]]) -> None:
+    """把落库的压缩摘要装回记忆（摘要覆盖的前若干条消息从重建结果里丢掉）。"""
+    for role_id, item in saved.items():
+        mem = session.memory.memory_of(role_id)
+        count = max(0, int(item.get("summarizedCount", 0)))
+        mem.messages = mem.messages[count:]
+        mem.summary = str(item.get("summary", ""))
+        mem.last_summarized_count = count
+        mem.pending_chars = sum(m.chars for m in mem.messages)
+
+
 # ----------------------------- 流水线 -----------------------------
 
 
@@ -559,7 +572,8 @@ async def run_hosting_turn(session: RoomSession, kind: str, extra_note: str = ""
     if kind == "opening":
         task = f"比赛即将开始。请致开场主持词，介绍辩题「{topic}」与对阵双方（{sides}）。"
     elif kind == "verdict_announce":
-        winner = engine.winner or ""
+        # 此刻 winner 尚未写入引擎（declare_result 才写），胜方在已确认的裁决里
+        winner = (engine.verdict.winner if engine.verdict else "") or engine.winner or ""
         winner_name = next((f.name for f in engine.rules.factions if f.id == winner), winner)
         task = f"请致一句简短的宣布词：本场胜方是{winner_name}。感谢双方辩手。"
     else:
@@ -633,7 +647,61 @@ def snapshot_for_route(session: RoomSession) -> dict[str, Any]:
     """HTTP 详情路由的实时数据（复用快照载荷）。"""
     payload = _snapshot_payload(session)
     payload["name"] = session.rules_game_name()
+    # 详情页展示指示全量（含已失效/已撤销）；实时房间只需生效中的
+    payload["directivesAll"] = game_store.list_directives(session.game_id, status=None)
     return payload
+
+
+def directive_hits(target: str, role_id: str, faction: str) -> bool:
+    """编排指示作用范围是否覆盖某个角色。"""
+    return target in ("all", role_id, f"faction:{faction}")
+
+
+def role_perspective(game_id: str, role_id: str) -> dict[str, Any] | None:
+    """对局详情：单个角色的可见视角（消息、关键事实、摘要，计划 11.3）。"""
+    session = hub.get_session(game_id)
+    if session is None:
+        return None
+    engine = session.engine
+    role = engine.role(role_id)
+    if role is None:
+        return None
+    mem = session.memory.memory_of(role_id)
+    faction = next((f for f in engine.rules.factions if f.id == role.faction), None)
+    directives = [
+        d
+        for d in game_store.list_directives(game_id)
+        if directive_hits(str(d["target"]), role_id, role.faction)
+    ]
+    return {
+        "gameId": game_id,
+        "role": {
+            "id": role.id,
+            "name": role.name,
+            "faction": role.faction,
+            "factionName": faction.name if faction else role.faction,
+            "duty": role.duty,
+        },
+        "topic": session.topic,
+        "status": engine.status,
+        "messages": [{"role": m.role, "content": m.content} for m in mem.messages],
+        "summary": mem.summary,
+        "keyFacts": {
+            "stage": engine.stage().name if engine.stage() else "",
+            "stageTask": _stage_task(engine) if engine.stage() else "",
+            "quotaLeftSec": round(engine.quota_left(role_id), 1),
+            "allowedChars": engine.allowed_chars_for(role_id),
+            "controller": engine.controller_of(role_id),
+            "stageTotalSec": (
+                engine.stage_speech().seconds if engine.stage() is not None else None
+            ),
+            "winner": engine.winner,
+            "compressed": mem.compress_count > 0 or bool(mem.summary),
+            "totalMessages": len(mem.messages) + mem.last_summarized_count,
+            "directives": [str(d["text"]) for d in directives],
+        },
+        "directives": directives,
+    }
 
 
 def build_brief(session: RoomSession, role_id: str) -> speaker.RoleBrief:
@@ -675,6 +743,7 @@ async def generate_for_actor(session: RoomSession, role_id: str) -> None:
     """生成当前 AI 行动者的发言并暂存（截断到允许字数）。"""
     engine = session.engine
     llm = _default_llm()
+    await _compress_memory_if_needed(session, role_id, llm)
     brief = build_brief(session, role_id)
     text, usage = await speaker.generate_speech(
         llm=llm,
@@ -686,6 +755,46 @@ async def generate_for_actor(session: RoomSession, role_id: str) -> None:
     shown = truncate_to_quota(text, quota)
     session.staged = {"role_id": role_id, "text": shown, "truncated": len(shown) < len(text)}
     session.memory.record_usage(role_id, speaker.parse_usage(usage))
+
+
+async def _compress_memory_if_needed(session: RoomSession, role_id: str, llm) -> None:
+    """发言前按角色独立判断容量压缩（计划 7.3/7.4）：摘要失败不中断比赛。"""
+    memory = session.memory
+    if not memory.needs_compression(role_id):
+        return
+    role = session.engine.role(role_id)
+    name = role.name if role is not None else role_id
+
+    async def summarize(_role_id: str, transcript: str) -> str:
+        text, _usage = await llm(
+            [
+                {
+                    "role": "system",
+                    "content": f"你是{name}，正在参加一场语言游戏。请用第一人称概括以下早期对话，"
+                    "保留立场、关键论据与对手观点，不要编造；只输出摘要正文。",
+                },
+                {"role": "user", "content": transcript},
+            ],
+            0.2,
+            512,
+            "off",
+        )
+        return text
+
+    if await memory.compress_async(role_id, summarize=summarize):
+        mem = memory.memory_of(role_id)
+        game_store.save_role_memory(
+            session.game_id,
+            role_id,
+            summary=mem.summary,
+            summarized_count=mem.last_summarized_count,
+        )
+        logger.info(
+            "[memory] 角色 %s 记忆已压缩：保留 %d 条，摘要 %d 字",
+            role_id,
+            len(mem.messages),
+            len(mem.summary),
+        )
 
 
 # ----------------------------- WebSocket 端点 -----------------------------
@@ -1314,8 +1423,10 @@ async def _cmd_resolve_pending(session: RoomSession, message: dict[str, Any]) ->
         await session.broadcast_events(events)
         if approved:
             # 同意 → 主持宣布 → 结束（计划 5.4）
+            winner = (engine.verdict.winner if engine.verdict else "") or ""
+            winner_name = next((f.name for f in engine.rules.factions if f.id == winner), winner)
             announcement = await run_hosting_turn(session, "verdict_announce") or (
-                f"经过激烈交锋，本场比辩论的胜方是：{engine.verdict.winner}。"
+                f"经过激烈交锋，本场比赛的胜方是：{winner_name}。"
             )
             events2 = engine.declare_result(announcement)
             session.persist(events2)

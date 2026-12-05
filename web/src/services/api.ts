@@ -10,6 +10,7 @@ import type {
   ConnectionTestResult,
   GameListItem,
   GamePreset,
+  GameRoleView,
   ExchangeRatesResponse,
   ModelsResponse,
   PricingResponse,
@@ -203,6 +204,10 @@ export function deleteGame(gameId: string): Promise<{ ok: boolean }> {
 
 export function getGameDetail(gameId: string): Promise<Record<string, unknown>> {
   return request<Record<string, unknown>>(`/api/games/${gameId}`)
+}
+
+export function getGameRoleView(gameId: string, roleId: string): Promise<GameRoleView> {
+  return request<GameRoleView>(`/api/games/${gameId}/roles/${roleId}`)
 }
 
 export function listLibraryCharacters(): Promise<{ characters: CharacterPreset[] }> {

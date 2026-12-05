@@ -75,7 +75,7 @@ async function remove(gameId: string) {
                 {{ STATUS_TEXT[g.status] ?? g.status }}
               </span>
               <span v-if="g.winner">胜方 {{ factionName(g.winner) }}</span>
-              <span>{{ new Date(g.updatedAt * 1000).toLocaleString() }}</span>
+              <span>{{ new Date(g.updatedAt).toLocaleString() }}</span>
             </div>
           </router-link>
           <button
