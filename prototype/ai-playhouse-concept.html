@@ -1,0 +1,1270 @@
+<!doctype html>
+<html lang="zh-CN" data-zcode-design>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Duet AI 陪玩小屋客户端可点击概念原型，用于产品与 UI 设计讨论。">
+  <title>Duet · AI 陪玩小屋概念原型</title>
+  <script id="auto-designer-preview-contract" type="application/json">
+    {
+      "artifactRole": "web-page",
+      "authoringViewport": { "width": 1440, "height": 900 },
+      "deviceAdaptation": {
+        "enabled": true,
+        "strategy": "responsive",
+        "supportedDevices": ["desktop", "tablet", "mobile"]
+      },
+      "breakpoints": {
+        "mobileMax": 767,
+        "tabletMin": 768,
+        "tabletMax": 1023,
+        "desktopMin": 1024
+      },
+      "defaultDevice": "canvas"
+    }
+  </script>
+  <style>
+    :root {
+      --bg: #f3f0e8;
+      --surface: #fffdf8;
+      --fg: #292d29;
+      --muted: #6d6b63;
+      --border: #d9d1c3;
+      --accent: #a44f38;
+      --success: #3f6b5c;
+      --danger: #9a4038;
+      --room-wall: #e5dfd1;
+      --room-floor: #c7b294;
+      --room-wood: #80654d;
+      --room-line: #b7a990;
+      --paper-dark: #eee8dc;
+      --shadow: rgba(61, 48, 34, 0.12);
+      --veil: rgba(41, 45, 41, 0.32);
+      --accent-soft: color-mix(in oklch, var(--accent) 12%, transparent);
+      --success-soft: color-mix(in oklch, var(--success) 12%, transparent);
+      --fg-soft: color-mix(in oklch, var(--fg) 6%, transparent);
+      --font-display: "Iowan Old Style", "Songti SC", "STSong", "Noto Serif CJK SC", serif;
+      --font-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
+      --radius: 12px;
+      --radius-lg: 22px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      min-width: 320px;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font-body);
+      font-size: 15px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    body.is-taking-over::after {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      pointer-events: none;
+      box-shadow: inset 0 0 0 3px var(--accent), inset 0 0 48px var(--accent-soft);
+    }
+    button, input, select { font: inherit; }
+    button { color: inherit; cursor: pointer; }
+    button, input, select { -webkit-tap-highlight-color: transparent; }
+    button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 3px;
+    }
+    button:disabled, input:disabled { cursor: not-allowed; opacity: 0.52; }
+    [hidden] { display: none !important; }
+    svg { display: block; }
+    p, h1, h2, h3 { margin: 0; }
+    h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; }
+    .icon { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+    .app-header {
+      height: 66px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      padding: 0 28px;
+      border-bottom: 1px solid var(--border);
+      background: color-mix(in oklch, var(--bg) 92%, transparent);
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      text-align: left;
+    }
+    .brand-mark {
+      width: 37px;
+      height: 37px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--fg);
+      border-radius: 50% 50% 46% 54%;
+    }
+    .brand-mark .icon { width: 22px; height: 22px; }
+    .brand-name { font-family: var(--font-display); font-size: 27px; font-weight: 600; line-height: 1; letter-spacing: -0.03em; }
+    .brand-subtitle { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; letter-spacing: 0.08em; }
+    .header-nav { display: flex; align-items: center; gap: 8px; }
+    .nav-button, .icon-button, .control-button, .primary-button, .secondary-button {
+      min-height: 42px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      padding: 9px 14px;
+      background: transparent;
+      font-size: 13px;
+      font-weight: 550;
+      letter-spacing: 0.02em;
+      transition: background 150ms ease, border-color 150ms ease, transform 100ms ease;
+    }
+    .nav-button:hover, .icon-button:hover, .secondary-button:hover { background: var(--fg-soft); }
+    .nav-button[aria-current="page"] { background: var(--surface); border-color: var(--border); }
+    .icon-button { width: 42px; padding: 0; }
+    .control-button { border-color: var(--border); background: var(--surface); }
+    .control-button:hover { border-color: var(--fg); }
+    .primary-button { background: var(--fg); color: var(--surface); border-color: var(--fg); }
+    .primary-button:hover { background: color-mix(in oklch, var(--fg) 86%, var(--surface)); }
+    .secondary-button { border-color: var(--border); background: var(--surface); }
+    .text-button { min-height: 36px; border: 0; padding: 6px 8px; background: transparent; color: var(--muted); text-decoration: underline; text-underline-offset: 4px; }
+    .text-button:hover { color: var(--fg); }
+    button:active { transform: translateY(1px); }
+
+    .home-view {
+      position: relative;
+      width: min(100%, 1540px);
+      min-height: calc(100svh - 66px);
+      margin: 0 auto;
+      padding: 18px 28px 14px;
+      display: flex;
+      flex-direction: column;
+    }
+    .game-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 16px; }
+    .game-title-line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .game-heading h1 { font-size: clamp(25px, 2.5vw, 34px); font-weight: 600; line-height: 1.2; letter-spacing: -0.02em; }
+    .game-topic { margin-top: 5px; color: var(--muted); font-size: 13px; }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 3px 9px;
+      color: var(--muted);
+      background: var(--surface);
+      font-size: 11px;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+    }
+    .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+    .status-pill.running .status-dot { background: var(--success); }
+    .game-controls { display: flex; gap: 8px; flex: 0 0 auto; }
+
+    .room-shell {
+      position: relative;
+      flex: 1 0 auto;
+      min-height: 486px;
+      overflow: hidden;
+      border: 1px solid var(--room-line);
+      border-radius: var(--radius-lg);
+      background: var(--room-wall);
+      box-shadow: 0 12px 32px var(--shadow);
+      isolation: isolate;
+    }
+    .room-scene { position: absolute; inset: 0; overflow: hidden; }
+    .room-wall { position: absolute; inset: 0 0 31%; background: var(--room-wall); }
+    .room-floor {
+      position: absolute;
+      inset: 69% 0 0;
+      background: repeating-linear-gradient(98deg, transparent 0 150px, color-mix(in oklch, var(--room-wood) 16%, transparent) 151px 152px), var(--room-floor);
+      border-top: 1px solid var(--room-line);
+    }
+    .baseboard { position: absolute; left: 0; right: 0; top: 68%; height: 10px; background: color-mix(in oklch, var(--room-wood) 36%, var(--room-wall)); border-block: 1px solid var(--room-line); }
+    .window {
+      position: absolute;
+      left: 4%;
+      top: 12%;
+      width: 120px;
+      height: 134px;
+      border: 8px solid color-mix(in oklch, var(--room-wood) 82%, var(--room-wall));
+      background: color-mix(in oklch, var(--surface) 72%, var(--room-wall));
+      box-shadow: inset 0 0 0 1px var(--room-line);
+    }
+    .window::before, .window::after { content: ""; position: absolute; background: var(--room-line); }
+    .window::before { width: 2px; top: 0; bottom: 0; left: calc(50% - 1px); }
+    .window::after { height: 2px; left: 0; right: 0; top: calc(50% - 1px); }
+    .window-sill { position: absolute; left: -14px; right: -14px; bottom: -14px; height: 8px; background: var(--room-wood); border-radius: 2px; }
+    .curtain { position: absolute; top: -17px; bottom: 10px; width: 27px; background: repeating-linear-gradient(90deg, var(--paper-dark) 0 8px, color-mix(in oklch, var(--paper-dark) 88%, var(--room-wood)) 9px 13px); }
+    .curtain.left { left: -26px; border-radius: 8px 0 5px 12px; }
+    .curtain.right { right: -26px; border-radius: 0 8px 12px 5px; }
+    .wall-print {
+      position: absolute;
+      left: 50%;
+      top: 8%;
+      transform: translateX(-50%) rotate(-1deg);
+      width: 132px;
+      padding: 13px 12px 11px;
+      border: 6px solid var(--room-wood);
+      background: var(--paper-dark);
+      text-align: center;
+      font-family: var(--font-display);
+      font-size: 18px;
+      line-height: 1.35;
+      letter-spacing: 0.14em;
+      color: var(--muted);
+    }
+    .wall-print small { display: block; margin-top: 6px; font-family: var(--font-body); font-size: 8px; letter-spacing: 0.18em; }
+    .bookcase {
+      position: absolute;
+      right: 3.5%;
+      top: 13%;
+      width: 130px;
+      height: 128px;
+      border: 7px solid var(--room-wood);
+      border-bottom-width: 10px;
+      display: grid;
+      grid-template-rows: 1fr 1fr;
+      gap: 9px;
+      padding: 7px 8px;
+    }
+    .shelf { display: flex; align-items: end; gap: 4px; border-bottom: 4px solid var(--room-wood); }
+    .book { width: 12px; height: 31px; background: var(--paper-dark); border: 1px solid var(--room-line); border-radius: 2px 2px 0 0; }
+    .book:nth-child(2) { height: 39px; background: color-mix(in oklch, var(--success) 48%, var(--paper-dark)); }
+    .book:nth-child(3) { height: 27px; transform: rotate(8deg); background: color-mix(in oklch, var(--accent) 46%, var(--paper-dark)); }
+    .book:nth-child(4) { height: 36px; }
+    .rug { position: absolute; left: 11%; right: 19%; bottom: 4%; height: 28%; border: 1px solid color-mix(in oklch, var(--room-wood) 50%, transparent); border-radius: 50%; background: color-mix(in oklch, var(--paper-dark) 66%, transparent); transform: perspective(300px) rotateX(32deg); }
+    .table {
+      position: absolute;
+      left: 50%;
+      top: 58%;
+      width: 190px;
+      height: 56px;
+      transform: translateX(-50%);
+      border: 1px solid var(--room-wood);
+      border-radius: 50%;
+      background: color-mix(in oklch, var(--room-wood) 62%, var(--room-floor));
+      box-shadow: 0 23px 0 -17px var(--room-wood);
+    }
+    .table::before, .table::after { content: ""; position: absolute; top: 34px; width: 7px; height: 45px; background: var(--room-wood); }
+    .table::before { left: 42px; transform: rotate(7deg); }
+    .table::after { right: 42px; transform: rotate(-7deg); }
+    .table-book { position: absolute; left: 50%; top: 15px; width: 54px; height: 24px; transform: translateX(-50%) rotate(-4deg); border: 1px solid var(--room-line); border-radius: 3px; background: var(--paper-dark); }
+
+    .host-hint {
+      position: absolute;
+      z-index: 12;
+      top: 14px;
+      right: 14px;
+      max-width: calc(100% - 28px);
+      min-height: 35px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 9px 7px 11px;
+      border: 1px solid var(--room-line);
+      border-radius: 9px;
+      background: color-mix(in oklch, var(--surface) 90%, transparent);
+      color: var(--muted);
+      font-size: 11px;
+      box-shadow: 0 3px 12px var(--shadow);
+    }
+    .host-hint strong { color: var(--fg); font-weight: 550; }
+    .host-hint .icon { width: 15px; height: 15px; }
+    .hint-detail { width: 28px; min-height: 28px; padding: 0; border: 0; background: transparent; display: grid; place-items: center; border-radius: 6px; }
+    .hint-detail:hover { background: var(--fg-soft); }
+
+    .casts {
+      --speaker-x: 37.5%;
+      position: absolute;
+      z-index: 5;
+      left: max(86px, 8%);
+      right: 270px;
+      top: 158px;
+      bottom: 32px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .team-row { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: end; min-height: 119px; }
+    .team-label { position: absolute; right: calc(100% + 18px); top: 36px; width: 48px; color: var(--muted); font-size: 11px; line-height: 1.45; letter-spacing: 0.08em; }
+    .team-label strong { display: block; color: var(--fg); font-family: var(--font-display); font-size: 18px; font-weight: 600; letter-spacing: 0.02em; }
+    .person {
+      position: relative;
+      min-width: 0;
+      height: 126px;
+      padding: 0 2px 4px;
+      border: 0;
+      background: transparent;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-end;
+      touch-action: manipulation;
+    }
+    .person::before {
+      content: "";
+      position: absolute;
+      width: 88px;
+      height: 88px;
+      left: 50%;
+      top: 1px;
+      transform: translateX(-50%);
+      border: 1px solid transparent;
+      border-radius: 50%;
+      background: transparent;
+      transition: background 160ms ease, border-color 160ms ease;
+    }
+    .person:hover::before, .person:focus-visible::before { background: color-mix(in oklch, var(--surface) 36%, transparent); border-color: var(--room-line); }
+    .person.speaking::before { background: color-mix(in oklch, var(--surface) 70%, transparent); border-color: var(--fg); }
+    .person.controlled::before { border: 2px solid var(--accent); background: var(--accent-soft); }
+    .person-avatar { position: relative; z-index: 1; width: 76px; height: 91px; filter: drop-shadow(0 5px 3px var(--shadow)); transition: transform 150ms ease; }
+    .person:hover .person-avatar { transform: translateY(-2px); }
+    .person-name { position: relative; z-index: 2; max-width: 100%; margin-top: -2px; padding: 1px 7px; border-radius: 5px; background: color-mix(in oklch, var(--surface) 82%, transparent); font-size: 12px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .person-role { position: relative; z-index: 2; color: var(--muted); font-size: 10px; white-space: nowrap; }
+    .controller-badge { position: absolute; z-index: 3; top: 2px; left: calc(50% + 24px); min-width: 24px; height: 20px; padding: 1px 5px; border: 1px solid var(--room-line); border-radius: 999px; background: var(--surface); color: var(--muted); font-family: var(--font-mono); font-size: 9px; line-height: 16px; }
+    .person.controlled .controller-badge { color: var(--accent); border-color: var(--accent); }
+    .voice-bars { display: none; position: absolute; z-index: 3; top: 13px; left: calc(50% - 48px); align-items: center; gap: 2px; height: 15px; }
+    .person.speaking .voice-bars { display: flex; }
+    .voice-bars i { display: block; width: 2px; height: 8px; background: var(--fg); animation: voice 900ms ease-in-out infinite alternate; }
+    .voice-bars i:nth-child(2) { height: 13px; animation-delay: -300ms; }
+    .voice-bars i:nth-child(3) { height: 6px; animation-delay: -600ms; }
+    @keyframes voice { to { transform: scaleY(0.45); } }
+
+    .speech-bubble {
+      position: absolute;
+      z-index: 20;
+      top: -143px;
+      left: clamp(180px, var(--speaker-x), calc(100% - 180px));
+      width: min(410px, 62%);
+      transform: translateX(-50%);
+      padding: 12px 15px 13px;
+      border: 1px solid var(--fg);
+      border-radius: 15px 15px 15px 4px;
+      background: var(--surface);
+      box-shadow: 0 7px 20px var(--shadow);
+    }
+    .speech-bubble::after { content: ""; position: absolute; left: 26px; bottom: -8px; width: 14px; height: 14px; background: var(--surface); border-right: 1px solid var(--fg); border-bottom: 1px solid var(--fg); transform: rotate(45deg); }
+    .speech-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 5px; color: var(--muted); font-size: 10px; }
+    .speech-meta strong { color: var(--fg); font-weight: 600; }
+    .speech-scroll { max-height: 66px; overflow-y: auto; scrollbar-width: thin; font-size: 13px; line-height: 1.65; }
+    .host-bubble {
+      position: absolute;
+      z-index: 15;
+      right: 16px;
+      bottom: 16px;
+      width: 234px;
+      padding: 11px 13px;
+      border: 1px solid var(--room-line);
+      border-radius: 13px 13px 4px 13px;
+      background: color-mix(in oklch, var(--surface) 94%, transparent);
+      box-shadow: 0 5px 16px var(--shadow);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+    .host-label { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; color: var(--muted); font-size: 10px; }
+    .host-label .icon { width: 13px; height: 13px; }
+    .ready-note, .turn-note {
+      position: absolute;
+      z-index: 10;
+      left: 50%;
+      top: 70px;
+      transform: translateX(-50%);
+      width: max-content;
+      max-width: calc(100% - 32px);
+      padding: 9px 14px;
+      border: 1px solid var(--room-line);
+      border-radius: 999px;
+      background: color-mix(in oklch, var(--surface) 88%, transparent);
+      color: var(--muted);
+      text-align: center;
+      font-size: 12px;
+    }
+    .pause-overlay { position: absolute; z-index: 35; inset: 0; display: grid; place-items: center; background: color-mix(in oklch, var(--room-wall) 54%, transparent); backdrop-filter: blur(2px); }
+    .pause-card { padding: 20px 26px; border: 1px solid var(--room-line); border-radius: 16px; background: var(--surface); text-align: center; box-shadow: 0 12px 30px var(--shadow); }
+    .pause-card .icon { width: 26px; height: 26px; margin: 0 auto 10px; }
+    .pause-card strong { display: block; font-family: var(--font-display); font-size: 23px; font-weight: 600; }
+    .pause-card span { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
+
+    .composer-shell { position: relative; margin-top: 14px; padding: 11px 13px 9px; border: 1px solid var(--border); border-radius: 17px; background: var(--surface); box-shadow: 0 5px 18px var(--shadow); }
+    .composer-topline { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 7px; }
+    .composer-identity { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; }
+    .composer-identity .icon { width: 16px; height: 16px; }
+    .composer-note { color: var(--muted); font-size: 10px; }
+    .composer-entry { display: flex; align-items: center; gap: 9px; }
+    .composer-entry input { min-width: 0; flex: 1; height: 42px; border: 0; border-radius: 8px; padding: 0 8px; background: transparent; color: var(--fg); font-size: 14px; }
+    .composer-entry input::placeholder { color: var(--muted); }
+    .composer-entry input:focus-visible { outline: 2px solid var(--border); outline-offset: 0; }
+    .send-button { width: 42px; height: 42px; flex: 0 0 auto; display: grid; place-items: center; border: 0; border-radius: 10px; background: var(--fg); color: var(--surface); }
+    .send-button:hover { background: color-mix(in oklch, var(--fg) 86%, var(--surface)); }
+    .exit-takeover { flex: 0 0 auto; min-height: 40px; display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 9px; background: transparent; font-size: 12px; }
+    .voice-input.recording { color: var(--danger); border-color: var(--danger); background: color-mix(in oklch, var(--danger) 8%, transparent); }
+    .composer-foot { display: flex; justify-content: space-between; gap: 12px; margin-top: 5px; color: var(--muted); font-size: 10px; }
+    .history-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 3px 6px; border: 0; border-radius: 6px; background: transparent; }
+    .history-toggle:hover { background: var(--fg-soft); }
+    .history-toggle .icon { transition: transform 160ms ease; }
+    .history-toggle[aria-expanded="true"] .icon { transform: rotate(180deg); }
+    .prototype-caption { display: flex; justify-content: space-between; gap: 16px; padding: 9px 3px 0; color: var(--muted); font-size: 10px; }
+
+    .history-drawer {
+      position: absolute;
+      z-index: 45;
+      left: 28px;
+      right: 28px;
+      bottom: 139px;
+      max-height: min(410px, calc(100svh - 180px));
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: 17px;
+      background: var(--surface);
+      box-shadow: 0 18px 50px var(--shadow);
+    }
+    .drawer-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 13px 16px; border-bottom: 1px solid var(--border); }
+    .drawer-header h2 { font-family: var(--font-body); font-size: 14px; font-weight: 600; }
+    .drawer-header p { color: var(--muted); font-size: 10px; }
+    .drawer-messages { overflow-y: auto; padding: 16px; }
+    .chat-row { max-width: 76%; margin-bottom: 15px; }
+    .chat-row.user { margin-left: auto; }
+    .chat-meta { margin-bottom: 4px; color: var(--muted); font-size: 10px; }
+    .chat-row.user .chat-meta { text-align: right; }
+    .chat-content { padding: 10px 12px; border-radius: 12px 12px 12px 3px; background: var(--paper-dark); font-size: 12px; line-height: 1.65; }
+    .chat-row.user .chat-content { border-radius: 12px 12px 3px 12px; background: var(--fg); color: var(--surface); }
+    .work-progress { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .work-progress span { display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 10px; }
+    .work-progress .icon { width: 11px; height: 11px; }
+
+    .backend-view { width: min(100%, 1540px); margin: 0 auto; padding: 24px 28px 34px; }
+    .backend-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 20px; }
+    .backend-heading h1 { font-size: 34px; letter-spacing: -0.02em; }
+    .backend-heading p { margin-top: 4px; color: var(--muted); font-size: 12px; }
+    .backend-layout { display: grid; grid-template-columns: 190px minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+    .panel { border: 1px solid var(--border); border-radius: 16px; background: var(--surface); overflow: hidden; }
+    .panel-header { padding: 15px 16px; border-bottom: 1px solid var(--border); }
+    .panel-header h2 { font-family: var(--font-body); font-size: 13px; font-weight: 600; }
+    .panel-header p { margin-top: 3px; color: var(--muted); font-size: 10px; }
+    .match-list { padding: 8px; }
+    .match-item { width: 100%; min-height: 44px; padding: 9px 10px; border: 0; border-radius: 8px; background: var(--fg-soft); text-align: left; font-size: 12px; }
+    .event-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+    .field-label { display: block; margin-bottom: 4px; color: var(--muted); font-size: 10px; }
+    .view-select { max-width: 190px; min-height: 38px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 28px 6px 9px; background: var(--surface); color: var(--fg); font-size: 11px; }
+    .event-list { padding: 4px 18px; }
+    .event-row { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 12px; padding: 15px 0; border-bottom: 1px solid var(--border); }
+    .event-row:last-child { border-bottom: 0; }
+    .event-time { padding-top: 2px; color: var(--muted); font-family: var(--font-mono); font-size: 10px; }
+    .event-meta { margin-bottom: 4px; color: var(--muted); font-size: 10px; }
+    .event-text { font-size: 12px; line-height: 1.7; }
+    .event-system { text-align: center; color: var(--muted); font-size: 10px; }
+    .event-empty { padding: 42px 20px; text-align: center; color: var(--muted); font-size: 12px; }
+    .details-content { padding: 16px; }
+    .detail-section { padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
+    .detail-section:last-child { padding-bottom: 0; margin-bottom: 0; border-bottom: 0; }
+    .detail-label { margin-bottom: 7px; color: var(--muted); font-size: 10px; letter-spacing: 0.02em; }
+    .detail-title { font-family: var(--font-display); font-size: 21px; line-height: 1.35; }
+    .detail-copy { margin-top: 7px; color: var(--muted); font-size: 11px; line-height: 1.7; }
+    .quota-row { display: grid; grid-template-columns: 36px 1fr auto; gap: 8px; align-items: center; margin-top: 10px; font-size: 11px; }
+    .quota-track { height: 5px; overflow: hidden; border-radius: 99px; background: var(--paper-dark); }
+    .quota-track span { display: block; height: 100%; border-radius: inherit; background: var(--success); }
+    .quota-row time { color: var(--muted); font-family: var(--font-mono); font-size: 10px; }
+    .roster-line { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; font-size: 11px; }
+    .roster-line span:last-child { color: var(--muted); }
+    .direction-note { padding: 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--muted); font-size: 10px; line-height: 1.7; }
+
+    dialog {
+      width: min(680px, calc(100% - 32px));
+      max-height: calc(100svh - 40px);
+      padding: 0;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      background: var(--surface);
+      color: var(--fg);
+      box-shadow: 0 24px 80px var(--shadow);
+    }
+    dialog::backdrop { background: var(--veil); backdrop-filter: blur(3px); }
+    .dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 22px 24px 16px; border-bottom: 1px solid var(--border); }
+    .dialog-eyebrow { margin-bottom: 5px; color: var(--muted); font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; }
+    .dialog-header h2 { font-size: 28px; line-height: 1.25; letter-spacing: -0.015em; }
+    .dialog-body { padding: 20px 24px 24px; }
+    .dialog-intro { margin-bottom: 18px; color: var(--muted); font-size: 12px; line-height: 1.75; }
+    .guide-section + .guide-section { margin-top: 20px; }
+    .guide-section h3 { margin-bottom: 9px; font-family: var(--font-body); font-size: 12px; font-weight: 600; }
+    .guide-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .guide-actions button { min-height: 44px; }
+    .guide-steps { margin: 0; padding-left: 20px; color: var(--muted); font-size: 12px; line-height: 1.9; }
+    .dialog-footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 9px; padding: 16px 24px 22px; border-top: 1px solid var(--border); }
+    .result-hero { padding: 26px 24px 22px; text-align: center; }
+    .result-hero .dialog-eyebrow { margin-bottom: 10px; }
+    .result-hero h2 { font-size: clamp(36px, 6vw, 50px); font-weight: 600; letter-spacing: -0.02em; }
+    .result-hero p:last-child { max-width: 46ch; margin: 12px auto 0; color: var(--muted); font-size: 12px; line-height: 1.75; }
+    .result-stats { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0 24px 20px; border-block: 1px solid var(--border); }
+    .result-stat { padding: 16px 8px; text-align: center; }
+    .result-stat + .result-stat { border-left: 1px solid var(--border); }
+    .result-stat strong { display: block; font-family: var(--font-display); font-size: 26px; font-weight: 600; }
+    .result-stat span { color: var(--muted); font-size: 10px; }
+    .demo-disclaimer { margin: 0 24px 4px; color: var(--muted); font-size: 10px; text-align: center; }
+    .preset-card { display: grid; grid-template-columns: 100px 1fr; gap: 18px; padding: 16px 0; border-block: 1px solid var(--border); }
+    .preset-visual { min-height: 110px; display: grid; place-items: center; border: 1px solid var(--room-line); border-radius: 12px; background: var(--room-wall); }
+    .preset-visual .icon { width: 40px; height: 40px; color: var(--room-wood); }
+    .preset-card h3 { font-size: 24px; }
+    .preset-card p { margin-top: 7px; color: var(--muted); font-size: 12px; line-height: 1.7; }
+    .preset-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 11px; }
+    .preset-tags span { padding: 3px 7px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 10px; }
+    .toast {
+      position: fixed;
+      z-index: 100;
+      left: 50%;
+      bottom: 24px;
+      width: max-content;
+      max-width: calc(100% - 32px);
+      transform: translate(-50%, 16px);
+      padding: 11px 15px;
+      border: 1px solid var(--fg);
+      border-radius: 10px;
+      background: var(--fg);
+      color: var(--surface);
+      box-shadow: 0 8px 28px var(--shadow);
+      font-size: 12px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 160ms ease, transform 160ms ease;
+    }
+    .toast.visible { opacity: 1; transform: translate(-50%, 0); }
+
+    @media (min-width: 1500px) and (min-height: 850px) {
+      .room-shell { min-height: 520px; }
+      .casts { top: 168px; }
+    }
+    @media (max-width: 1120px) {
+      .casts { left: 78px; right: 220px; }
+      .host-bubble { width: 194px; }
+      .team-label { right: calc(100% + 12px); }
+      .bookcase { right: 2%; transform: scale(0.86); transform-origin: top right; }
+      .window { left: 3%; transform: scale(0.86); transform-origin: top left; }
+      .backend-layout { grid-template-columns: 160px minmax(0, 1fr) 260px; }
+    }
+    @media (min-width: 1121px) {
+      .speech-bubble { left: clamp(180px, var(--speaker-x), calc(100% - 410px)); }
+    }
+    @media (min-width: 641px) and (max-width: 1120px) {
+      .host-hint { top: auto; bottom: 14px; left: 14px; right: auto; max-width: calc(100% - 264px); }
+      .casts { top: 180px; bottom: 106px; }
+      .speech-bubble { top: -154px; }
+    }
+    @media (min-width: 641px) and (max-width: 900px) {
+      .casts { bottom: 166px; }
+    }
+    @media (max-width: 900px) {
+      .app-header { padding-inline: 20px; }
+      .home-view, .backend-view { padding-inline: 20px; }
+      .history-drawer { left: 20px; right: 20px; }
+      .game-heading { align-items: flex-start; }
+      .game-controls { flex-wrap: wrap; justify-content: flex-end; }
+      .control-button .control-label { display: none; }
+      .control-button { width: 42px; padding: 0; }
+      .control-button.run-control { width: auto; padding-inline: 13px; }
+      .control-button.run-control .control-label { display: inline; }
+      .casts { left: 56px; right: 36px; top: 180px; bottom: 166px; }
+      .team-label { display: none; }
+      .host-bubble { width: 220px; }
+      .wall-print { display: none; }
+      .bookcase { opacity: 0.7; }
+      .backend-layout { grid-template-columns: 160px minmax(0, 1fr); }
+      .game-details { grid-column: 1 / -1; }
+      .details-content { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+      .detail-section { margin: 0; padding: 0 18px 0 0; border-bottom: 0; border-right: 1px solid var(--border); }
+      .detail-section:last-child { padding-right: 0; border-right: 0; }
+    }
+    @media (max-width: 640px) {
+      .app-header { height: 60px; padding-inline: 14px; gap: 8px; }
+      .brand { gap: 8px; }
+      .brand-mark { width: 32px; height: 32px; }
+      .brand-name { font-size: 24px; }
+      .brand-subtitle { display: none; }
+      .header-nav { gap: 2px; }
+      .nav-button { width: 40px; min-height: 40px; padding: 0; }
+      .nav-button span { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+      .home-view { min-height: calc(100svh - 60px); padding: 14px 12px 12px; }
+      .game-heading { display: block; margin-bottom: 12px; }
+      .game-heading h1 { font-size: 25px; }
+      .game-title-line { gap: 8px; }
+      .game-topic { max-width: 95%; font-size: 12px; }
+      .game-controls { position: absolute; z-index: 25; top: 15px; right: 13px; gap: 5px; }
+      .game-controls .control-button { width: 36px; min-height: 36px; background: color-mix(in oklch, var(--surface) 88%, transparent); }
+      .game-controls .run-control { width: 36px; padding: 0; }
+      .game-controls .run-control .control-label { display: none; }
+      .game-heading { padding-right: 0; }
+      .room-shell { min-height: 515px; border-radius: 17px; }
+      .host-hint { top: 56px; left: 10px; right: 10px; max-width: none; font-size: 10px; }
+      .window { top: 22%; transform: scale(0.66); }
+      .bookcase { top: 23%; transform: scale(0.64); }
+      .rug { left: 2%; right: 2%; }
+      .table { width: 120px; height: 42px; top: 60%; }
+      .casts { left: 8px; right: 8px; top: 236px; bottom: 100px; }
+      .team-row { min-height: 94px; }
+      .person { height: 101px; padding-inline: 0; }
+      .person-avatar { width: 60px; height: 72px; }
+      .person::before { width: 66px; height: 66px; }
+      .person-name { padding-inline: 4px; font-size: 10px; }
+      .person-role { font-size: 8px; }
+      .controller-badge { left: calc(50% + 13px); min-width: 20px; height: 17px; font-size: 8px; line-height: 13px; }
+      .voice-bars { left: calc(50% - 35px); top: 8px; }
+      .speech-bubble { top: -127px; left: 50%; width: calc(100% - 26px); padding: 10px 12px; }
+      .speech-scroll { max-height: 57px; font-size: 12px; }
+      .speech-meta { font-size: 9px; }
+      .host-bubble { left: 12px; right: 12px; bottom: 12px; width: auto; padding: 8px 11px; font-size: 10px; }
+      .host-label { margin-bottom: 2px; font-size: 9px; }
+      .ready-note, .turn-note { top: 112px; width: calc(100% - 36px); border-radius: 10px; font-size: 11px; }
+      .composer-shell { margin-top: 10px; padding: 9px 10px 8px; border-radius: 14px; }
+      .composer-note { display: none; }
+      .composer-entry { gap: 5px; }
+      .composer-entry input { height: 40px; padding-inline: 5px; font-size: 12px; }
+      .send-button { width: 40px; height: 40px; }
+      .exit-takeover { width: 40px; padding: 0; justify-content: center; }
+      .exit-takeover span { display: none; }
+      .composer-foot { font-size: 9px; }
+      .prototype-caption { display: block; font-size: 9px; }
+      .prototype-caption span:last-child { display: none; }
+      .history-drawer { left: 12px; right: 12px; bottom: 130px; max-height: calc(100svh - 170px); }
+      .chat-row { max-width: 90%; }
+      .backend-view { padding: 18px 12px 28px; }
+      .backend-heading { align-items: flex-start; }
+      .backend-heading h1 { font-size: 28px; }
+      .backend-heading .secondary-button { width: 42px; padding: 0; }
+      .backend-heading .secondary-button span { display: none; }
+      .backend-layout { grid-template-columns: 1fr; }
+      .match-list-panel { display: none; }
+      .game-details { grid-column: auto; }
+      .details-content { display: block; }
+      .detail-section { margin-bottom: 16px; padding: 0 0 16px; border-right: 0; border-bottom: 1px solid var(--border); }
+      .event-tools { align-items: flex-end; }
+      .event-row { grid-template-columns: 50px minmax(0, 1fr); gap: 8px; }
+      .dialog-header, .dialog-body { padding-inline: 18px; }
+      .dialog-footer { padding-inline: 18px; }
+      .result-stats { margin-inline: 18px; }
+      .preset-card { grid-template-columns: 72px 1fr; gap: 12px; }
+      .preset-visual { min-height: 96px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-duet" viewBox="0 0 24 24"><path d="M4 5.5h10a4 4 0 0 1 4 4v0a4 4 0 0 1-4 4H9l-4 3v-3.2a4 4 0 0 1-1-7.8Z"/><path d="M18 15.5a3.5 3.5 0 0 1 2 6.5v2l-2.5-2H14a3.5 3.5 0 0 1-3.5-3.5"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+      <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4Z"/><path d="M15 9a4 4 0 0 1 0 6M18 6a8 8 0 0 1 0 12"/></symbol>
+      <symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4Z"/><path d="m16 10 5 5m0-5-5 5"/></symbol>
+      <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="15" rx="2"/><path d="M2 5h20V2H2ZM9 10h6"/></symbol>
+      <symbol id="i-guide" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.8 9a2.3 2.3 0 1 1 3.4 2c-.8.5-1.2 1-1.2 2M12 17h.01"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+      <symbol id="i-send" viewBox="0 0 24 24"><path d="m4 4 17 8-17 8 3-8Z"/><path d="M7 12h14"/></symbol>
+      <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></symbol>
+      <symbol id="i-exit" viewBox="0 0 24 24"><path d="M10 4H4v16h6M14 8l4 4-4 4M8 12h10"/></symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7Z"/><path d="m19 16 .7 2.3L22 19l-2.3.7L19 22l-.7-2.3L16 19l2.3-.7Z"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+      <symbol id="i-host" viewBox="0 0 24 24"><path d="M4 5h16v12H9l-5 4Z"/><path d="M8 9h8M8 13h5"/></symbol>
+      <symbol id="i-library" viewBox="0 0 24 24"><path d="M4 3h5v18H4ZM11 3h5v18h-5ZM17 4l3-1 3 17-3 1Z"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="app-header">
+    <button class="brand" id="brand-home" type="button" aria-label="返回 Duet 小屋首页">
+      <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-duet"></use></svg></span>
+      <span><span class="brand-name">duet.</span><span class="brand-subtitle">AI 陪玩小屋</span></span>
+    </button>
+    <nav class="header-nav" aria-label="主要导航">
+      <button class="nav-button" id="open-library" type="button"><svg class="icon" aria-hidden="true"><use href="#i-library"></use></svg><span>游戏库</span></button>
+      <button class="nav-button" id="open-backend" type="button"><svg class="icon" aria-hidden="true"><use href="#i-archive"></use></svg><span>对局后台</span></button>
+      <button class="nav-button" id="open-guide" type="button"><svg class="icon" aria-hidden="true"><use href="#i-guide"></use></svg><span>原型导览</span></button>
+    </nav>
+  </header>
+
+  <main>
+    <section class="home-view" id="home-view" aria-labelledby="game-title">
+      <div class="game-heading">
+        <div>
+          <div class="game-title-line">
+            <h1 id="game-title">周末辩论客厅</h1>
+            <span class="status-pill running" id="game-status"><span class="status-dot"></span><span id="game-status-text">进行中</span></span>
+          </div>
+          <p class="game-topic">短视频让人更自由，还是更不自由？<span aria-hidden="true"> · </span>四对四辩论赛</p>
+        </div>
+        <div class="game-controls" aria-label="对局控制">
+          <button class="control-button" id="sound-toggle" type="button" aria-pressed="true" aria-label="关闭角色声音">
+            <svg class="icon" aria-hidden="true"><use id="sound-icon" href="#i-volume"></use></svg><span class="control-label" id="sound-label">声音开</span>
+          </button>
+          <button class="control-button run-control" id="run-toggle" type="button">
+            <svg class="icon" aria-hidden="true"><use id="run-icon" href="#i-pause"></use></svg><span class="control-label" id="run-label">暂停</span>
+          </button>
+        </div>
+      </div>
+
+      <section class="room-shell" aria-label="辩论小屋场景">
+        <div class="room-scene" aria-hidden="true">
+          <div class="room-wall"></div><div class="room-floor"></div><div class="baseboard"></div>
+          <div class="window"><span class="curtain left"></span><span class="curtain right"></span><span class="window-sill"></span></div>
+          <div class="wall-print">观点<br>在此相遇<small>DUET PLAYHOUSE</small></div>
+          <div class="bookcase"><div class="shelf"><i class="book"></i><i class="book"></i><i class="book"></i><i class="book"></i></div><div class="shelf"><i class="book"></i><i class="book"></i><i class="book"></i></div></div>
+          <div class="rug"></div><div class="table"><span class="table-book"></span></div>
+        </div>
+
+        <div class="host-hint" id="host-hint">
+          <svg class="icon" aria-hidden="true"><use href="#i-spark"></use></svg>
+          <span><strong>主持提示</strong> · <span id="hint-target">反方四辩</span> · <span id="hint-duration">持续至本阶段结束</span></span>
+          <button class="hint-detail" id="hint-detail" type="button" aria-label="查看编排指示说明"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg></button>
+        </div>
+
+        <div class="ready-note" id="ready-note" hidden>八位角色已就位。开始比赛，或双击一个角色提前加入。</div>
+        <div class="turn-note" id="turn-note" hidden></div>
+
+        <div class="casts" id="casts">
+          <article class="speech-bubble" id="speech-bubble" aria-live="polite">
+            <div class="speech-meta"><span><strong id="speaker-name">许言</strong> · <span id="speaker-role">正方二辩</span></span><span id="speech-origin">AI 正在发言</span></div>
+            <div class="speech-scroll" id="speech-text">如果对方把“看得更多”直接等同于“更自由”，就忽略了选择是如何发生的。我们真正需要追问的，不是内容有没有变多，而是注意力究竟由谁决定。</div>
+          </article>
+          <div class="team-row" id="team-pro"><span class="team-label"><strong>正方</strong>更自由</span></div>
+          <div class="team-row" id="team-con"><span class="team-label"><strong>反方</strong>更不自由</span></div>
+        </div>
+
+        <aside class="host-bubble" id="host-bubble" aria-label="主持发言">
+          <div class="host-label"><svg class="icon" aria-hidden="true"><use href="#i-host"></use></svg><span>主持人 · 公开发言 · 无语音</span></div>
+          <p id="host-text">自由辩论继续。请直接回应上一位发言，不必重复已经表达过的观点。</p>
+        </aside>
+
+        <div class="pause-overlay" id="pause-overlay" hidden>
+          <div class="pause-card"><svg class="icon" aria-hidden="true"><use href="#i-pause"></use></svg><strong>现场已保留</strong><span>已生成的内容不会丢失，点击顶部“继续”恢复。</span></div>
+        </div>
+      </section>
+
+      <section class="composer-shell" id="conductor-composer" aria-label="指挥家输入框">
+        <div class="composer-topline">
+          <button class="history-toggle" id="history-toggle" type="button" aria-expanded="false" aria-controls="history-drawer">
+            <svg class="icon" aria-hidden="true"><use href="#i-chevron"></use></svg><span class="composer-identity">指挥家</span>
+          </button>
+          <span class="composer-note">创建游戏、调整世界，或问一句“现在进行到哪了”</span>
+        </div>
+        <form class="composer-entry" id="conductor-form">
+          <label class="sr-only" for="conductor-input">向指挥家发送消息</label>
+          <input id="conductor-input" autocomplete="off" placeholder="想玩什么，或想怎样调整这一局？">
+          <button class="send-button" type="submit" aria-label="发送给指挥家"><svg class="icon" aria-hidden="true"><use href="#i-send"></use></svg></button>
+        </form>
+        <div class="composer-foot"><span>场外工作对话不会自动成为游戏发言</span><span>Enter 发送</span></div>
+      </section>
+
+      <section class="composer-shell" id="role-composer" aria-label="角色发言输入框" hidden>
+        <div class="composer-topline">
+          <span class="composer-identity"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg><span>你正在扮演 <strong id="takeover-name">许言</strong></span></span>
+          <span class="composer-note" id="takeover-note">正方二辩 · 你的发言会进入同一角色记忆</span>
+        </div>
+        <form class="composer-entry" id="role-form">
+          <button class="exit-takeover" id="exit-takeover" type="button" aria-label="退出接管并交还 AI"><svg class="icon" aria-hidden="true"><use href="#i-exit"></use></svg><span>交还 AI</span></button>
+          <label class="sr-only" for="role-input">以当前角色身份发言</label>
+          <input id="role-input" autocomplete="off" maxlength="180" disabled placeholder="等待轮到许言…">
+          <button class="icon-button voice-input" id="voice-input" type="button" aria-label="开始语音发言" disabled><svg class="icon" aria-hidden="true"><use href="#i-mic"></use></svg></button>
+          <button class="send-button" id="role-send" type="submit" aria-label="发送角色发言" disabled><svg class="icon" aria-hidden="true"><use href="#i-send"></use></svg></button>
+        </form>
+        <div class="composer-foot"><span id="role-turn-status">等待行动权 · 当前 AI 发言会完整结束</span><span id="role-character-count">0 / 180</span></div>
+      </section>
+
+      <div class="prototype-caption"><span>可点击概念稿 · 双击小人接管角色</span><span>人物、辩词与比赛数据均为演示内容，并非最终视觉规范</span></div>
+
+      <aside class="history-drawer" id="history-drawer" aria-label="指挥家历史抽屉" hidden>
+        <div class="drawer-header"><div><h2>与指挥家</h2><p>工作对话、工具进展和确认请求</p></div><button class="icon-button" id="close-history" type="button" aria-label="收起历史抽屉"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
+        <div class="drawer-messages" id="drawer-messages">
+          <div class="chat-row user"><div class="chat-meta">你</div><div class="chat-content">组织一场四对四辩论赛，讨论短视频究竟让人更自由，还是更不自由。</div></div>
+          <div class="chat-row"><div class="chat-meta">指挥家</div><div class="chat-content">已经准备好“周末辩论客厅”。采用完整主流赛制，八位角色默认由 AI 控制；你可以随时双击小人加入。<div class="work-progress"><span><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>角色阵容已创建</span><span><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>规则包校验通过</span></div></div></div>
+          <div class="chat-row user"><div class="chat-meta">你</div><div class="chat-content">让反方四辩在自由辩论阶段更关注对方论证里的前提。</div></div>
+          <div class="chat-row"><div class="chat-meta">指挥家</div><div class="chat-content">已添加编排指示，持续至自由辩论结束。它会影响后续行动，但不会成为世界中有人说过的话。</div></div>
+        </div>
+      </aside>
+    </section>
+
+    <section class="backend-view" id="backend-view" aria-labelledby="backend-title" hidden>
+      <div class="backend-heading">
+        <div><h1 id="backend-title">对局记录</h1><p>完整事实留在后台，小屋只保留当下正在发生的事。</p></div>
+        <button class="secondary-button" id="back-to-room" type="button"><svg class="icon" aria-hidden="true"><use href="#i-back"></use></svg><span>返回小屋</span></button>
+      </div>
+      <div class="backend-layout">
+        <aside class="panel match-list-panel" aria-label="对局列表">
+          <div class="panel-header"><h2>全部对局</h2><p>列表仅展示游戏名称</p></div>
+          <div class="match-list"><button class="match-item" type="button">周末辩论客厅</button></div>
+        </aside>
+        <section class="panel" aria-labelledby="events-title">
+          <div class="panel-header"><h2 id="events-title">周末辩论客厅</h2><p>事件与聊天 · 对局自动保存</p></div>
+          <div class="event-tools"><span class="composer-note">切换视角，检查角色实际可见的信息</span><div><label class="field-label" for="perspective">信息视角</label><select class="view-select" id="perspective"><option value="all">观众 · 全部信息</option><option value="pro">许言 · 正方二辩</option><option value="con">孟川 · 反方二辩</option></select></div></div>
+          <div class="event-list" id="event-list">
+            <div class="event-row event-system" data-scope="public"><span class="event-time">20:04</span><span>规则系统确认进入自由辩论阶段</span></div>
+            <div class="event-row" data-scope="public"><time class="event-time">20:04</time><div><div class="event-meta">主持人 · 公开发言</div><p class="event-text">自由辩论开始。每次发言请直接回应上一位，不必重复已经表达过的观点。</p></div></div>
+            <div class="event-row" data-scope="public"><time class="event-time">20:05</time><div><div class="event-meta">林澈 · 正方一辩</div><p class="event-text">短视频降低了表达门槛，让更多人第一次拥有了被听见的机会。这种表达权的扩展，正是自由的一部分。</p></div></div>
+            <div class="event-row" data-scope="public"><time class="event-time">20:05</time><div><div class="event-meta">周叙 · 反方一辩</div><p class="event-text">能够发布内容，不等于能够自主决定注意力。平台排序正在替用户选择接下来看见什么。</p></div></div>
+            <div class="event-row" data-scope="pro"><time class="event-time">20:06</time><div><div class="event-meta">主持人 · 定向给正方</div><p class="event-text">下一次回应请直接解释“表达机会”与“注意力自主”之间的关系。</p></div></div>
+            <div class="event-row" data-scope="public"><time class="event-time">20:06</time><div><div class="event-meta">许言 · 正方二辩</div><p class="event-text">如果对方把“看得更多”直接等同于“更自由”，就忽略了选择是如何发生的。我们真正需要追问的，不是内容有没有变多，而是注意力究竟由谁决定。</p></div></div>
+            <div class="event-empty" id="event-empty" hidden>当前视角没有可展示的事件。</div>
+          </div>
+        </section>
+        <aside class="panel game-details" aria-label="基础游戏详情">
+          <div class="panel-header"><h2>游戏详情</h2><p>以下额度与进度为原型示例</p></div>
+          <div class="details-content">
+            <section class="detail-section"><div class="detail-label">辩题</div><h3 class="detail-title">短视频让人更自由，还是更不自由？</h3><p class="detail-copy" id="detail-status">进行中 · 自由辩论<br>指挥家主持与裁决</p></section>
+            <section class="detail-section"><div class="detail-label">双方剩余发言额度</div><div class="quota-row"><span>正方</span><div class="quota-track"><span style="width:63%"></span></div><time>02:18</time></div><div class="quota-row"><span>反方</span><div class="quota-track"><span style="width:56%"></span></div><time>01:56</time></div></section>
+            <section class="detail-section"><div class="detail-label">当前编排指示</div><div class="direction-note" id="direction-detail">世界外提示 · 反方四辩<br>持续至自由辩论结束<br>不进入角色长期记忆</div><p class="detail-copy" id="perspective-note">当前为观众全知视角。角色视角只过滤呈现，不修改真实事件。</p></section>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="guide-dialog" aria-labelledby="guide-title">
+    <div class="dialog-header"><div><p class="dialog-eyebrow">PROTOTYPE GUIDE</p><h2 id="guide-title">这份原型可以怎么聊</h2></div><button class="icon-button" type="button" data-close-dialog aria-label="关闭原型导览"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
+    <div class="dialog-body">
+      <p class="dialog-intro">这不是最终 UI，而是一份用于讨论信息层级、场景氛围和关键交互的点击稿。默认展示首个游戏“四对四辩论赛”，角色接管能力并不局限于辩手。</p>
+      <section class="guide-section"><h3>1. 先体验核心陪玩路径</h3><ol class="guide-steps"><li>关闭本窗口，双击任意小人，观察接管光晕与输入框变化。</li><li>回到这里点击“轮到接管角色”，再发送文字或模拟语音发言。</li><li>通过输入框左侧“交还 AI”，恢复指挥家模式。</li><li>点击输入框上方的“指挥家”箭头，展开工作历史。</li></ol></section>
+      <section class="guide-section"><h3>2. 切换对局状态</h3><div class="guide-actions"><button class="secondary-button" type="button" data-demo="ready">待开始小屋</button><button class="secondary-button" type="button" data-demo="running">进行中小屋</button><button class="secondary-button" type="button" data-demo="settlement">比赛结算</button><button class="secondary-button" type="button" data-demo="backend">后台详情</button></div></section>
+      <section class="guide-section"><h3>3. 对比指挥家的两种消息</h3><div class="guide-actions"><button class="secondary-button" type="button" data-demo="host">演示主持发言</button><button class="secondary-button" type="button" data-demo="directive">演示编排指示</button><button class="primary-button" id="guide-turn" type="button" data-demo="turn" disabled>轮到接管角色</button></div></section>
+    </div>
+    <div class="dialog-footer"><button class="primary-button" type="button" data-close-dialog>回到小屋</button></div>
+  </dialog>
+
+  <dialog id="result-dialog" aria-labelledby="result-title">
+    <div class="result-hero"><p class="dialog-eyebrow">MATCH RESULT · 演示</p><h2 id="result-title">正方获胜</h2><p>正方更清楚地区分了“内容变多”与“选择变多”，并在自由辩论中持续回应了注意力自主这一核心分歧。</p></div>
+    <div class="result-stats"><div class="result-stat"><strong>32</strong><span>有效发言</span></div><div class="result-stat"><strong>1</strong><span>用户接管</span></div><div class="result-stat"><strong>6</strong><span>最长连续交锋</span></div></div>
+    <p class="demo-disclaimer">裁决与统计均为原型示例，不代表真实比赛结果。</p>
+    <div class="dialog-footer"><button class="secondary-button" type="button" id="result-details">查看对局详情</button><button class="primary-button" type="button" id="play-again">再来一局</button></div>
+  </dialog>
+
+  <dialog id="library-dialog" aria-labelledby="library-title">
+    <div class="dialog-header"><div><p class="dialog-eyebrow">GAME PRESETS</p><h2 id="library-title">游戏库</h2></div><button class="icon-button" type="button" data-close-dialog aria-label="关闭游戏库"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
+    <div class="dialog-body"><p class="dialog-intro">这里保存可重复使用的完整玩法预设，而不是历史对局。选中预设后先创建待开始小屋，不会自动开赛。</p><article class="preset-card"><div class="preset-visual"><svg class="icon" aria-hidden="true"><use href="#i-duet"></use></svg></div><div><h3>周末辩论客厅</h3><p>正反双方各四名角色，包含立论、攻辩、自由辩论、总结与指挥家裁决。默认角色与场景随预设提供。</p><div class="preset-tags"><span>四对四</span><span>完整赛制</span><span>允许角色接管</span></div></div></article></div>
+    <div class="dialog-footer"><button class="secondary-button" type="button" data-close-dialog>取消</button><button class="primary-button" id="create-from-preset" type="button">创建待开始对局</button></div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var roles = [
+        { id: "pro1", name: "林澈", title: "正方一辩", team: "pro", shirt: "#a8634b", hair: "bob", skin: "#edc7a7" },
+        { id: "pro2", name: "许言", title: "正方二辩", team: "pro", shirt: "#52746c", hair: "glasses", skin: "#e8bd98" },
+        { id: "pro3", name: "沈禾", title: "正方三辩", team: "pro", shirt: "#b58b54", hair: "curly", skin: "#edc7a7" },
+        { id: "pro4", name: "陆遥", title: "正方四辩", team: "pro", shirt: "#6e7880", hair: "pony", skin: "#e6b993" },
+        { id: "con1", name: "周叙", title: "反方一辩", team: "con", shirt: "#66745a", hair: "short", skin: "#edc7a7" },
+        { id: "con2", name: "孟川", title: "反方二辩", team: "con", shirt: "#9b6558", hair: "glasses", skin: "#e8bd98" },
+        { id: "con3", name: "唐果", title: "反方三辩", team: "con", shirt: "#607d82", hair: "bob", skin: "#edc7a7" },
+        { id: "con4", name: "顾舟", title: "反方四辩", team: "con", shirt: "#8b735b", hair: "curly", skin: "#e6b993" }
+      ];
+      var speeches = {
+        pro1: "短视频降低了表达门槛，让更多人第一次拥有了被听见的机会。这种表达权的扩展，正是自由的一部分。",
+        pro2: "如果对方把“看得更多”直接等同于“更自由”，就忽略了选择是如何发生的。我们真正需要追问的，不是内容有没有变多，而是注意力究竟由谁决定。",
+        pro3: "工具会影响选择，却不必然取消选择。真正需要比较的是，人们使用它之后，是否比过去拥有了更多可行的生活方式。",
+        pro4: "自由从来不是不受任何影响，而是能够理解影响、作出回应，并保留改变方向的能力。",
+        con1: "能够发布内容，不等于能够自主决定注意力。平台排序正在替用户选择接下来看见什么。",
+        con2: "当推荐系统不断优化停留时长，用户以为自己作出了选择，实际上选择的环境早已被设计。",
+        con3: "问题不在于短视频有没有好处，而在于它把持续的即时刺激变成了默认生活方式。",
+        con4: "我们反对的不是一种媒介，而是把被牵引误认为自主、把无法停下误认为自由选择。"
+      };
+      var state = {
+        status: "running",
+        sound: true,
+        takeover: null,
+        canSpeak: false,
+        speaker: "pro2",
+        currentText: speeches.pro2,
+        currentOrigin: "ai",
+        historyOpen: false,
+        recording: false
+      };
+      var toastTimer;
+
+      function byId(id) { return document.getElementById(id); }
+      function roleById(id) { return roles.find(function (role) { return role.id === id; }); }
+      function icon(id) { return '<svg class="icon" aria-hidden="true"><use href="#' + id + '"></use></svg>'; }
+
+      function avatar(role) {
+        var hair = {
+          bob: '<path d="M20 32C20 15 29 7 43 7c15 0 24 9 24 27l-5 17-6-5V28c-8-1-15-6-19-12-4 7-9 11-17 13l1 21-5 5Z" fill="#39352f"/><path d="M22 28c5-12 12-17 22-17 10 0 18 5 22 16-10-1-17-5-22-11-5 6-12 10-22 12Z" fill="#39352f"/>',
+          glasses: '<path d="M20 30C20 14 30 7 43 7c15 0 24 9 24 25-9-2-17-7-22-15-5 6-13 11-25 13Z" fill="#34332f"/><g fill="none" stroke="#48453f" stroke-width="2"><rect x="25" y="32" width="15" height="10" rx="4"/><rect x="47" y="32" width="15" height="10" rx="4"/><path d="M40 36h7"/></g>',
+          curly: '<path d="M20 31c-3-6 0-12 5-14-1-6 5-11 11-10 5-5 13-4 17 0 7-2 13 3 13 9 6 3 7 10 2 16l-5-4c-8-2-15-6-20-12-5 6-12 10-21 12l-2 4Z" fill="#44372e"/><circle cx="29" cy="17" r="8" fill="#44372e"/><circle cx="43" cy="12" r="9" fill="#44372e"/><circle cx="57" cy="18" r="8" fill="#44372e"/>',
+          pony: '<path d="M61 20c13 3 15 15 9 25-3 6-2 12 2 17-13-1-19-10-15-23Z" fill="#35322e"/><path d="M20 31C20 15 30 7 43 7c15 0 24 9 24 26l-5 16-6-5V27c-9-1-16-5-21-11-4 7-9 11-15 13l2 18-5 4Z" fill="#35322e"/><path d="M23 26c4-11 12-16 22-16 10 0 18 6 21 16-11-1-18-5-23-10-4 5-11 9-20 10Z" fill="#35322e"/>',
+          short: '<path d="M20 30C20 15 29 7 43 7c14 0 24 8 24 24-5-6-9-11-13-16-8 7-20 12-34 15Z" fill="#35322e"/>'
+        }[role.hair];
+        return '<svg class="person-avatar" viewBox="0 0 86 102" aria-hidden="true">' +
+          '<ellipse cx="43" cy="97" rx="30" ry="4" fill="rgba(61,48,34,.14)"/>' +
+          '<path d="M19 94c0-24 8-37 24-37s25 13 25 37Z" fill="' + role.shirt + '" stroke="#51473d" stroke-width="1"/>' +
+          '<path d="M35 57h16l3 11-11 8-11-8Z" fill="' + role.skin + '"/>' +
+          '<path d="M34 64 43 75 34 80 29 66ZM52 64 43 75 52 80 58 66Z" fill="#f2eadc"/>' +
+          '<path d="M19 92c-4-13-2-23 4-25l6 4-2 23ZM68 92c4-13 2-23-4-25l-6 4 2 23Z" fill="' + role.skin + '" stroke="#51473d" stroke-width="1"/>' +
+          '<ellipse cx="43" cy="35" rx="22" ry="24" fill="' + role.skin + '" stroke="#51473d" stroke-width="1"/>' + hair +
+          '<path d="M34 38h1M52 38h1" stroke="#3f3932" stroke-width="2.4" stroke-linecap="round"/>' +
+          '<path d="M40 47c2 1 5 1 7 0" fill="none" stroke="#a46e5c" stroke-width="1.3" stroke-linecap="round"/>' +
+          '<path d="M39 76h8v18h-8Z" fill="rgba(255,253,248,.2)"/>' +
+          '</svg>';
+      }
+
+      function renderRoles() {
+        ["pro", "con"].forEach(function (team) {
+          var row = byId("team-" + team);
+          roles.filter(function (role) { return role.team === team; }).forEach(function (role) {
+            var button = document.createElement("button");
+            button.type = "button";
+            button.className = "person";
+            button.dataset.role = role.id;
+            button.setAttribute("aria-label", "接管" + role.title + role.name + "，双击或按 Enter");
+            button.title = "双击接管 " + role.name;
+            button.innerHTML = '<span class="voice-bars" aria-hidden="true"><i></i><i></i><i></i></span><span class="controller-badge">AI</span>' + avatar(role) + '<span class="person-name">' + role.name + '</span><span class="person-role">' + role.title + '</span>';
+            button.addEventListener("dblclick", function () { enterTakeover(role.id); });
+            button.addEventListener("keydown", function (event) {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                enterTakeover(role.id);
+              }
+            });
+            row.appendChild(button);
+          });
+        });
+      }
+
+      function showToast(message) {
+        clearTimeout(toastTimer);
+        byId("toast").textContent = message;
+        byId("toast").classList.add("visible");
+        toastTimer = setTimeout(function () { byId("toast").classList.remove("visible"); }, 3200);
+      }
+
+      function closeDialogs() {
+        document.querySelectorAll("dialog[open]").forEach(function (dialog) { dialog.close(); });
+      }
+
+      function render() {
+        var currentRole = roleById(state.speaker);
+        var takeoverRole = state.takeover ? roleById(state.takeover) : null;
+        var statusNames = { ready: "待开始", running: "进行中", paused: "已暂停", ended: "已结束" };
+        byId("game-status-text").textContent = statusNames[state.status];
+        byId("game-status").classList.toggle("running", state.status === "running");
+        byId("sound-toggle").setAttribute("aria-pressed", String(state.sound));
+        byId("sound-toggle").setAttribute("aria-label", state.sound ? "关闭角色声音" : "开启角色声音");
+        byId("sound-icon").setAttribute("href", state.sound ? "#i-volume" : "#i-mute");
+        byId("sound-label").textContent = state.sound ? "声音开" : "声音关";
+        var runIcon = state.status === "running" ? "#i-pause" : "#i-play";
+        var runLabel = { ready: "开始", running: "暂停", paused: "继续", ended: "再来一局" }[state.status];
+        byId("run-icon").setAttribute("href", runIcon);
+        byId("run-label").textContent = runLabel;
+        byId("run-toggle").setAttribute("aria-label", runLabel + "比赛");
+        byId("pause-overlay").hidden = state.status !== "paused";
+        byId("ready-note").hidden = state.status !== "ready";
+        byId("host-hint").hidden = state.status === "ready" || state.status === "ended";
+        document.body.classList.toggle("is-taking-over", Boolean(state.takeover));
+        byId("conductor-composer").hidden = Boolean(state.takeover);
+        byId("role-composer").hidden = !state.takeover;
+        byId("guide-turn").disabled = !state.takeover;
+        if (state.takeover) { state.historyOpen = false; }
+        byId("history-drawer").hidden = !state.historyOpen || Boolean(state.takeover);
+        byId("history-toggle").setAttribute("aria-expanded", String(state.historyOpen && !state.takeover));
+
+        document.querySelectorAll(".person").forEach(function (button) {
+          var isSpeaker = button.dataset.role === state.speaker && state.status === "running";
+          var isControlled = button.dataset.role === state.takeover;
+          button.classList.toggle("speaking", isSpeaker);
+          button.classList.toggle("controlled", isControlled);
+          button.querySelector(".controller-badge").textContent = isControlled ? "你" : "AI";
+          button.setAttribute("aria-pressed", String(isControlled));
+        });
+
+        var waitingForUser = state.takeover && state.canSpeak && !state.currentText;
+        byId("speech-bubble").hidden = state.status === "ready" || state.status === "ended" || waitingForUser;
+        byId("turn-note").hidden = !waitingForUser;
+        if (currentRole) {
+          byId("speaker-name").textContent = currentRole.name;
+          byId("speaker-role").textContent = currentRole.title;
+          byId("speech-text").textContent = state.currentText || speeches[currentRole.id];
+          byId("speech-origin").textContent = state.currentOrigin === "user" ? "你的正式发言 · 无语音" : (state.sound ? "AI 正在发言 · 固定声音" : "AI 正在发言 · 已静音");
+          var column = roles.filter(function (role) { return role.team === currentRole.team; }).findIndex(function (role) { return role.id === currentRole.id; });
+          byId("casts").style.setProperty("--speaker-x", ((column + 0.5) * 25) + "%");
+        }
+
+        if (takeoverRole) {
+          var enabled = state.canSpeak && state.status === "running";
+          byId("takeover-name").textContent = takeoverRole.name;
+          byId("takeover-note").textContent = takeoverRole.title + " · 你的发言会进入同一角色记忆";
+          byId("role-input").disabled = !enabled;
+          byId("role-send").disabled = !enabled;
+          byId("voice-input").disabled = !enabled;
+          byId("role-input").placeholder = enabled ? "以" + takeoverRole.name + "的身份发言…" : "等待轮到" + takeoverRole.name + "…";
+          byId("role-turn-status").textContent = state.recording ? "正在模拟语音识别 · 再次点击麦克风直接发送" : (enabled ? "轮到你了 · 达到字数上限会自动发送" : "等待行动权 · 当前 AI 发言会完整结束");
+          byId("turn-note").textContent = "轮到你了。请以" + takeoverRole.name + "的身份，通过底部输入框发言。";
+          byId("voice-input").classList.toggle("recording", state.recording);
+          byId("voice-input").setAttribute("aria-label", state.recording ? "结束录音并直接发送识别结果" : "开始语音发言");
+        }
+      }
+
+      function showHome() {
+        byId("backend-view").hidden = true;
+        byId("home-view").hidden = false;
+        byId("open-backend").removeAttribute("aria-current");
+        render();
+      }
+
+      function showBackend() {
+        closeDialogs();
+        state.historyOpen = false;
+        byId("home-view").hidden = true;
+        byId("backend-view").hidden = false;
+        byId("open-backend").setAttribute("aria-current", "page");
+        renderBackend();
+        window.scrollTo(0, 0);
+      }
+
+      function enterTakeover(id) {
+        closeDialogs();
+        showHome();
+        var role = roleById(id);
+        state.takeover = id;
+        state.canSpeak = false;
+        state.recording = false;
+        state.currentOrigin = "ai";
+        byId("role-input").value = "";
+        byId("role-character-count").textContent = "0 / 180";
+        render();
+        showToast("已登记接管" + role.name + "；当前 AI 发言完整结束后生效。可在原型导览中演示轮到该角色。");
+      }
+
+      function exitTakeover() {
+        var role = roleById(state.takeover);
+        state.takeover = null;
+        state.canSpeak = false;
+        state.recording = false;
+        if (!state.currentText) {
+          state.currentText = speeches[state.speaker];
+          state.currentOrigin = "ai";
+        }
+        render();
+        showToast(role.name + "已交还 AI，角色身份与记忆保持连续。");
+      }
+
+      function setGameStatus(status, resetScene) {
+        state.status = status;
+        state.recording = false;
+        if (status === "ready") {
+          state.takeover = null;
+          state.canSpeak = false;
+          state.speaker = "pro2";
+          state.currentText = speeches.pro2;
+          state.currentOrigin = "ai";
+          byId("hint-target").textContent = "反方四辩";
+          byId("hint-duration").textContent = "持续至本阶段结束";
+          byId("direction-detail").innerHTML = "世界外提示 · 反方四辩<br>持续至自由辩论结束<br>不进入角色长期记忆";
+          byId("host-text").textContent = "八位辩手已经就位。你可以开始比赛，也可以先双击任意角色，亲自加入这一局。";
+        } else if (status === "running" && resetScene) {
+          state.takeover = null;
+          state.canSpeak = false;
+          state.speaker = "pro2";
+          state.currentText = speeches.pro2;
+          state.currentOrigin = "ai";
+          byId("host-text").textContent = "自由辩论继续。请直接回应上一位发言，不必重复已经表达过的观点。";
+        } else if (status === "ended") {
+          byId("host-text").textContent = "本场辩论正式结束，正方获胜。感谢八位辩手完成这场关于自由与注意力的讨论。";
+        }
+        render();
+      }
+
+      function sendRoleSpeech(text) {
+        if (!state.takeover || !state.canSpeak || state.status !== "running") { return; }
+        var cleanText = text.trim();
+        if (!cleanText) { showToast("请先输入角色发言，或使用语音输入。"); return; }
+        var role = roleById(state.takeover);
+        state.speaker = role.id;
+        state.currentText = cleanText.slice(0, 180);
+        state.currentOrigin = "user";
+        state.canSpeak = false;
+        state.recording = false;
+        byId("role-input").value = "";
+        byId("role-character-count").textContent = "0 / 180";
+        appendGameEvent(role, state.currentText);
+        render();
+        showToast("已作为" + role.name + "的正式发言发送，不播放合成语音。");
+      }
+
+      function appendChat(message, user) {
+        var row = document.createElement("div");
+        row.className = "chat-row" + (user ? " user" : "");
+        var meta = document.createElement("div");
+        meta.className = "chat-meta";
+        meta.textContent = user ? "你" : "指挥家";
+        var content = document.createElement("div");
+        content.className = "chat-content";
+        content.textContent = message;
+        row.appendChild(meta);
+        row.appendChild(content);
+        byId("drawer-messages").appendChild(row);
+        byId("drawer-messages").scrollTop = byId("drawer-messages").scrollHeight;
+      }
+
+      function appendGameEvent(role, text) {
+        var row = document.createElement("div");
+        row.className = "event-row";
+        row.dataset.scope = "public";
+        var time = document.createElement("time");
+        time.className = "event-time";
+        time.textContent = "20:07";
+        var body = document.createElement("div");
+        var meta = document.createElement("div");
+        meta.className = "event-meta";
+        meta.textContent = role.name + " · " + role.title + " · 用户接管发言";
+        var content = document.createElement("p");
+        content.className = "event-text";
+        content.textContent = text;
+        body.appendChild(meta);
+        body.appendChild(content);
+        row.appendChild(time);
+        row.appendChild(body);
+        byId("event-list").insertBefore(row, byId("event-empty"));
+      }
+
+      function renderBackend() {
+        var perspective = byId("perspective").value;
+        var visibleCount = 0;
+        document.querySelectorAll(".event-row[data-scope]").forEach(function (row) {
+          var visible = perspective === "all" || row.dataset.scope === "public" || row.dataset.scope === perspective;
+          row.hidden = !visible;
+          if (visible) { visibleCount += 1; }
+        });
+        byId("event-empty").hidden = visibleCount > 0;
+        var notes = {
+          all: "当前为观众全知视角。角色视角只过滤呈现，不修改真实事件。",
+          pro: "当前查看许言可见的信息。公开事件与定向给正方的事件可见。",
+          con: "当前查看孟川可见的信息。定向给正方的主持发言已隐藏。"
+        };
+        byId("perspective-note").textContent = notes[perspective];
+        byId("detail-status").innerHTML = ({ ready: "待开始 · 自由辩论尚未开始", running: "进行中 · 自由辩论", paused: "已暂停 · 自由辩论", ended: "已结束 · 对局只读" })[state.status] + "<br>指挥家主持与裁决";
+      }
+
+      renderRoles();
+      render();
+
+      byId("brand-home").addEventListener("click", showHome);
+      byId("back-to-room").addEventListener("click", showHome);
+      byId("open-backend").addEventListener("click", showBackend);
+      byId("open-guide").addEventListener("click", function () { byId("guide-dialog").showModal(); });
+      byId("open-library").addEventListener("click", function () { byId("library-dialog").showModal(); });
+      document.querySelectorAll("[data-close-dialog]").forEach(function (button) { button.addEventListener("click", closeDialogs); });
+      document.querySelectorAll("dialog").forEach(function (dialog) {
+        dialog.addEventListener("click", function (event) {
+          if (event.target === dialog) {
+            var rect = dialog.getBoundingClientRect();
+            if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) { dialog.close(); }
+          }
+        });
+      });
+
+      byId("sound-toggle").addEventListener("click", function () {
+        state.sound = !state.sound;
+        render();
+        showToast(state.sound ? "已开启 AI 角色声音。主持发言与用户发言仍不播放语音。" : "已静音，文字气泡继续显示，游戏不会中断。");
+      });
+      byId("run-toggle").addEventListener("click", function () {
+        if (state.status === "ended") { byId("result-dialog").showModal(); return; }
+        setGameStatus(state.status === "running" ? "paused" : "running");
+        showToast(state.status === "paused" ? "已暂停并保留现场。" : (state.canSpeak ? "游戏继续，等待你的角色发言。" : "游戏继续。"));
+      });
+      byId("history-toggle").addEventListener("click", function () { state.historyOpen = !state.historyOpen; render(); });
+      byId("close-history").addEventListener("click", function () { state.historyOpen = false; render(); byId("history-toggle").focus(); });
+      byId("exit-takeover").addEventListener("click", exitTakeover);
+      byId("hint-detail").addEventListener("click", function () { showToast("编排指示是世界外行为安排，不进入角色长期记忆；完整内容在后台查看。"); });
+
+      byId("conductor-form").addEventListener("submit", function (event) {
+        event.preventDefault();
+        var input = byId("conductor-input");
+        var message = input.value.trim();
+        if (!message) { showToast("先告诉指挥家你想创建或调整什么。"); return; }
+        appendChat(message, true);
+        input.value = "";
+        state.historyOpen = true;
+        appendChat("已收到。这里仅演示界面状态；正式版本中，指挥家会按权限调用真实工具，并在这里展示进展或确认请求。", false);
+        render();
+      });
+      byId("role-form").addEventListener("submit", function (event) { event.preventDefault(); sendRoleSpeech(byId("role-input").value); });
+      byId("role-input").addEventListener("input", function () {
+        byId("role-character-count").textContent = byId("role-input").value.length + " / 180";
+        if (byId("role-input").value.length >= 180) { sendRoleSpeech(byId("role-input").value); }
+      });
+      byId("voice-input").addEventListener("click", function () {
+        if (!state.recording) {
+          state.recording = true;
+          render();
+          showToast("正在模拟语音识别；再次点击麦克风将直接发送，不编辑、不二次确认。");
+        } else {
+          sendRoleSpeech("我认为真正的自由，不是被算法不断牵引，而是能够选择自己的注意力。");
+        }
+      });
+      byId("perspective").addEventListener("change", renderBackend);
+
+      document.querySelectorAll("[data-demo]").forEach(function (button) {
+        button.addEventListener("click", function () {
+          var demo = button.dataset.demo;
+          if (demo === "backend") { showBackend(); return; }
+          closeDialogs();
+          showHome();
+          if (demo === "ready") { setGameStatus("ready"); }
+          if (demo === "running") { setGameStatus("running", true); }
+          if (demo === "settlement") { setGameStatus("ended"); byId("result-dialog").showModal(); }
+          if (demo === "host") {
+            byId("host-text").textContent = "这是一次公开主持发言：请双方围绕“选择是否自主”完成下一轮回应。";
+            showToast("主持发言显示在小屋右下角，进入游戏历史，不播放语音。");
+          }
+          if (demo === "directive") {
+            byId("hint-target").textContent = "正方全体";
+            byId("hint-duration").textContent = "持续 2 次行动";
+            showToast("顶部只显示编排指示的对象与时效，完整内容留在后台。");
+          }
+          if (demo === "turn" && state.takeover) {
+            state.speaker = state.takeover;
+            state.currentText = "";
+            state.currentOrigin = "user";
+            state.canSpeak = true;
+            state.recording = false;
+            render();
+            byId("role-input").focus();
+          }
+        });
+      });
+
+      byId("create-from-preset").addEventListener("click", function () {
+        closeDialogs();
+        showHome();
+        setGameStatus("ready");
+        showToast("已从相同玩法预设创建新的待开始对局，尚未自动开赛。");
+      });
+      byId("play-again").addEventListener("click", function () {
+        closeDialogs();
+        showHome();
+        setGameStatus("ready");
+        showToast("新对局已创建；原对局保持只读。");
+      });
+      byId("result-details").addEventListener("click", showBackend);
+    })();
+  </script>
+</body>
+</html>
