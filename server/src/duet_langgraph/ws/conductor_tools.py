@@ -429,28 +429,14 @@ class CreateGameFromRulesTool(_Tool):
         parse_rule_package(args.rulesPackage)  # 双保险：能解析才继续
         try:
             game_id = self.ctx.hub.create_game_from_rules(
-                args.rulesPackage, name=args.name, preset=args.name
+                args.rulesPackage, name=args.name, preset=args.name, topic=args.topic
             )
         except Exception as e:  # noqa: BLE001
             return f"创建失败：{e}"
-        session = self.ctx.hub.get_session(game_id)
-        if session is not None:
-            session.topic = args.topic
-            session.cast_voices = _default_cast_voices()
-            session.persist()
         await self.ctx.session.broadcast(
             {"type": "game_changed", "gameId": game_id, "gameIdFrom": self.ctx.session.game_id}
         )
         return f"已创建待开始对局 {game_id}，辩题「{args.topic}」，并切换为当前对局。"
-
-
-def _default_cast_voices() -> dict[str, dict[str, str]]:
-    """自定义规则包：内置角色库按 slot 绑定（音色随角色）。"""
-    return {
-        str(c.get("slot")): {str(k): str(v) for k, v in (c.get("voices") or {}).items()}
-        for c in library_store.list_characters()
-        if c.get("slot") and isinstance(c.get("voices"), dict)
-    }
 
 
 class SavePresetArgs(WriteArgs):

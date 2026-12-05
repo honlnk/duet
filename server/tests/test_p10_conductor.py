@@ -435,7 +435,9 @@ def test_image_tools_confirm_and_apply(p10_client, monkeypatch):
         assert saved and saved[-1]["kind"] == "portrait"
         assert library_store.get_character(char["id"])["materialId"] == saved[-1]["id"]
         snap = room_mod._snapshot_payload(_session(game_id))
-        assert snap["castMaterials"][char["slot"]] == saved[-1]["id"]
+        # F-25：对局阵容建局时固化，生图此时仍只改角色库（F-18 会反转这两个断言：
+        # 生成后阵容更新、角色库不变）
+        assert snap["castMaterials"][char["slot"]] == char["materialId"]
 
     # 背景：用户明确要求 → 直接生成并应用
     session = _session(game_id)

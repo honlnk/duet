@@ -64,6 +64,7 @@ def _archived_detail(row: dict, events: list[dict]) -> dict:
         "control": snap.get("control") or {},
         "actor": snap.get("actor"),
         "verdict": snap.get("verdict"),
+        "cast": snap.get("cast") or [],
         "directives": game_store.list_directives(row["id"], status=None),
         "statistics": _statistics_from_events(rules, events),
         "events": events,

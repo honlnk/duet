@@ -114,31 +114,76 @@ def _tts_record() -> dict[str, Any] | None:
         return None
 
 
-def _load_cast_voices(preset: dict[str, Any]) -> dict[str, dict[str, str]]:
-    """阵容 → 角色（按 slot）→ 两代音色表。"""
-    result: dict[str, dict[str, str]] = {}
-    for item in preset.get("cast") or []:
-        slot = str(item.get("slot", ""))
-        char = library_store.get_character(str(item.get("characterId", "")))
-        voices = (char or {}).get("voices")
-        if slot and isinstance(voices, dict) and voices:
-            result[slot] = {str(k): str(v) for k, v in voices.items()}
-    return result
+# ----------------------------- 对局阵容（F-25） -----------------------------
 
 
-def _load_cast_voices_by_name(preset_name: str) -> dict[str, dict[str, str]]:
-    """重启恢复：预设按名称回查阵容（库内重名取首个）。"""
-    for p in library_store.list_presets():
-        if p.get("name") == preset_name:
-            return _load_cast_voices(p)
-    return {}
+def _builtin_character_for_slot(slot: str) -> dict[str, Any] | None:
+    """槽位的内置角色（角色库被改删后建局的回落来源）。"""
+    from ..store.library_data import DEFAULT_DEBATERS
+
+    return next((c for c in DEFAULT_DEBATERS if c.get("slot") == slot), None)
+
+
+def _cast_member_snapshot(
+    role_id: str, character: dict[str, Any] | None, *, temporary: bool = False
+) -> dict[str, Any]:
+    """把一个角色固化成对局阵容成员（建局时快照，之后不随角色库变化）。"""
+    char = character or _builtin_character_for_slot(role_id) or {}
+    voices = {str(k): str(v) for k, v in (char.get("voices") or {}).items()}
+    return {
+        "roleId": role_id,
+        "characterId": str(char.get("id", "") or ""),
+        "personaName": str(char.get("name", "") or ""),
+        "publicDuty": str(char.get("publicDuty", "") or ""),
+        "style": str(char.get("style", "") or ""),
+        "voices": voices,
+        "portrait": str(char.get("materialId", "") or ""),
+        "connectionId": str(char.get("connectionId", "") or ""),
+        "temporary": temporary,
+    }
+
+
+def build_cast(
+    rules,
+    preset: dict[str, Any] | None = None,
+    temp_characters: list[dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """建局时固化对局阵容（F-25）：槽位 → 角色快照。
+
+    来源优先级：预设绑定的角色；没绑定（或绑定角色已不在库）取该槽位内置角色；
+    指挥家带入的临时角色覆盖对应槽位。
+    """
+    bindings: dict[str, str] = {}
+    if preset:
+        for item in preset.get("cast") or []:
+            slot = str(item.get("slot", ""))
+            if slot:
+                bindings[slot] = str(item.get("characterId", ""))
+    overrides = {str(t.get("slot", "")): t for t in (temp_characters or []) if t.get("slot")}
+    cast: dict[str, dict[str, Any]] = {}
+    for role in rules.roles:
+        if role.id in overrides:
+            cast[role.id] = _cast_member_snapshot(role.id, overrides[role.id], temporary=True)
+            continue
+        character = library_store.get_character(bindings.get(role.id, ""))
+        cast[role.id] = _cast_member_snapshot(role.id, character)
+    return cast
+
+
+def _restore_cast(snap_dict: dict[str, Any], rules, preset_name: str) -> dict[str, dict[str, Any]]:
+    """重启恢复阵容：快照里有就直接用；旧快照没有则按预设回查建一份。"""
+    saved = snap_dict.get("cast")
+    if isinstance(saved, dict) and saved:
+        return {str(k): dict(v) for k, v in saved.items() if isinstance(v, dict)}
+    preset = next((p for p in library_store.list_presets() if p.get("name") == preset_name), None)
+    return build_cast(rules, preset)
 
 
 def _voice_for(session: RoomSession, role_id: str, record: dict[str, Any]) -> str | None:
     """角色音色：按合成连接代际取对应一代（9.2 两代不通用），缺则用目录首个。"""
     generation = str(record.get("generation", "3.0"))
-    voices = session.cast_voices.get(role_id) or {}
-    voice = voices.get(generation)
+    member = session.cast.get(role_id) or {}
+    voice = (member.get("voices") or {}).get(generation)
     if not voice:
         voice = voices_lib.default_voice_id(generation)
     return voice or None
@@ -324,8 +369,9 @@ class RoomSession:
         self.generate_role: str | None = None  # 在途生成对应的角色（接管时取消用）
         self.displaying: dict[str, Any] | None = None  # {role_id, text, committed, boundary}
         self.displaying_committed = False
-        # 语音合成（计划 7）：角色 → 两代音色表；当前展示的合成任务
-        self.cast_voices: dict[str, dict[str, str]] = {}
+        # 对局阵容（F-25）：槽位 → 角色快照，建局时固化、随快照持久化
+        self.cast: dict[str, dict[str, Any]] = {}
+        # 语音合成（计划 7）：当前展示的合成任务
         self.tts_task: asyncio.Task[None] | None = None
         # 语音输入（计划 8）：当前识别会话
         self.asr_stream: Any | None = None
@@ -361,9 +407,10 @@ class RoomSession:
     def persist(self, new_events: list[GameEvent] | None = None) -> None:
         snap = self.engine.snapshot()
         snap_dict = _snapshot_to_dict(snap)
-        # 房间级状态随快照一起持久化（阶段 10：背景由指挥家生图后应用）
+        # 房间级状态随快照一起持久化（阶段 10：背景由指挥家生图后应用；F-25：对局阵容）
         snap_dict["backgroundId"] = self.background_id
         snap_dict["topic"] = self.topic
+        snap_dict["cast"] = self.cast
         game_store.save_game(
             game_id=self.game_id,
             name=self.rules_game_name(),
@@ -457,7 +504,7 @@ class RoomHub:
         session.preset_name = preset["name"]
         session.topic = str(preset.get("topic", ""))
         session.rules_json = json.dumps(preset["rulesPackage"], ensure_ascii=False)
-        session.cast_voices = _load_cast_voices(preset)
+        session.cast = build_cast(rules, preset)
         scene = preset.get("scene") or {}
         background = str(scene.get("backgroundId") or "")
         if background and material_store.get_material(background):
@@ -480,7 +527,13 @@ class RoomHub:
         )
 
     def create_game_from_rules(
-        self, rules_data: dict[str, Any], *, name: str, preset: str = ""
+        self,
+        rules_data: dict[str, Any],
+        *,
+        name: str,
+        preset: str = "",
+        topic: str | None = None,
+        temp_characters: list[dict[str, Any]] | None = None,
     ) -> str:
         from ..engine.model import parse_rule_package
 
@@ -492,6 +545,10 @@ class RoomHub:
         session = RoomSession(game_id, engine, memory)
         session.preset_name = preset
         session.rules_json = json.dumps(rules_data, ensure_ascii=False)
+        if topic is not None:
+            session.topic = topic
+        # 自定义规则包：库内角色按 slot 绑定（缺位回落内置角色），临时角色覆盖对应槽位
+        session.cast = build_cast(rules, None, temp_characters)
         _attach_hub(self, session)
         self.sessions[game_id] = session
         session.persist()
@@ -517,7 +574,7 @@ class RoomHub:
         session = RoomSession(game_id, engine, memory)
         session.preset_name = row["preset"]
         session.rules_json = row["rules_json"]
-        session.cast_voices = _load_cast_voices_by_name(row["preset"])
+        session.cast = _restore_cast(snap_dict, rules, row["preset"])
         background = str(snap_dict.get("backgroundId") or "")
         has_background = bool(background and material_store.get_material(background))
         session.background_id = background if has_background else "background-room"
@@ -707,19 +764,13 @@ def role_perspective(game_id: str, role_id: str) -> dict[str, Any] | None:
 def build_brief(session: RoomSession, role_id: str) -> speaker.RoleBrief:
     engine = session.engine
     role = engine.role(role_id)
-    preset_char = library_store.get_character(
-        next(
-            (c["id"] for c in library_store.list_characters() if c.get("slot") == role_id),
-            "",
-        )
-    )
-    style = (preset_char or {}).get("style", "")
+    member = session.cast.get(role_id) or {}
     return speaker.RoleBrief(
         role_id=role_id,
         name=role.name,
         faction=role.faction,
         duty=role.duty,
-        style=style,
+        style=str(member.get("style", "")),
         topic=session.topic,
         stage_name=engine.stage().name if engine.stage() else "",
         stage_task=_stage_task(engine),
@@ -968,10 +1019,10 @@ def _snapshot_payload(session: RoomSession) -> dict[str, Any]:
         "gameName": engine.rules.game.name,
         "presetName": session.preset_name,
         "backgroundId": session.background_id,
+        # 对局阵容（F-25）：主标签是规则角色名（roles），人设名与立绘都从对局阵容取
+        "cast": [session.cast[r.id] for r in engine.rules.roles if r.id in session.cast],
         "castMaterials": {
-            str(c.get("slot")): str(c.get("materialId") or "")
-            for c in library_store.list_characters()
-            if c.get("slot")
+            role_id: str(member.get("portrait", "")) for role_id, member in session.cast.items()
         },
         "directives": game_store.list_directives(session.game_id),
     }
