@@ -440,18 +440,25 @@ class RoomSession:
         self.asr_stream: Any | None = None
         self.asr_partial: str = ""
         self.asr_finish_task: asyncio.Task[None] | None = None
-        # 指挥家（计划 9）：同一时刻只处理一条指令
-        self.conductor_busy = False
-        # 舞台背景（计划 10）：素材 id，随快照下发给前端
-        self.background_id = "background-room"
-        # 编排指示（计划 10）：行动计数锚点（首次读取时初始化，避免重启后重复扣减）
-        self.directive_marker: int | None = None
         # 断线计时
         self.disconnect_timer: asyncio.TimerHandle | None = None
         # 待选计时（F-04）：用户发言后等待指定下一位的倒计时
         self.pending_timer: asyncio.TimerHandle | None = None
         self.pending_deadline: float | None = None  # time.monotonic() 截止点
         self.pending_suspended_remaining: float | None = None  # 暂停时冻结的剩余秒数
+        # 用户发言展示的兜底计时（F-02）：页面 5 秒内没上报展示结束就自动推进
+        self.display_fallback_timer: asyncio.TimerHandle | None = None
+        self.display_fallback_deadline: float | None = None
+        self.display_fallback_remaining: float | None = None  # 暂停时冻结的剩余秒数
+        # 指挥家（计划 9 / F-14）：同一对局同一时刻只执行一件，消息循环只转交后台
+        self.conductor_busy = False
+        self.conductor_job: asyncio.Task[None] | None = None
+        # 广播发送锁（F-14）：同一连接同一时刻只有一个任务在写
+        self.send_lock = asyncio.Lock()
+        # 舞台背景（计划 10）：素材 id，随快照下发给前端
+        self.background_id = "background-room"
+        # 编排指示（计划 10）：行动计数锚点（首次读取时初始化，避免重启后重复扣减）
+        self.directive_marker: int | None = None
         # 运行锁：流水线推进互斥
         self.flow_lock = asyncio.Lock()
 
@@ -459,11 +466,12 @@ class RoomSession:
 
     async def broadcast(self, message: dict[str, Any]) -> None:
         data = json.dumps(message, ensure_ascii=False)
-        for ws in list(self.connections):
-            try:
-                await ws.send_text(data)
-            except Exception:  # noqa: BLE001 - 单连接失败不影响其他
-                self.connections.discard(ws)
+        async with self.send_lock:
+            for ws in list(self.connections):
+                try:
+                    await ws.send_text(data)
+                except Exception:  # noqa: BLE001 - 单连接失败不影响其他
+                    self.connections.discard(ws)
 
     async def broadcast_events(self, events: list[GameEvent]) -> None:
         for e in events:
@@ -587,13 +595,31 @@ class RoomHub:
         return game_id
 
     def rematch(self, game_id: str) -> str:
+        """再来一局（F-23 / RQ-3）：只有已结束的对局可以再来一局。
+
+        新对局继承原对局的最终配置：规则包、辩题（空则回落预设默认辩题）、
+        对局阵容（含音色、立绘、模型，F-25 已固化）、背景。
+        """
         old = game_store.load_game(game_id)
         if old is None:
             raise ValueError("原对局不存在")
+        if old["status"] != "ended":
+            raise ValueError(f"对局状态为 {old['status']}，只有已结束的对局可以再来一局")
+        snap = json.loads(old["snapshot_json"])
+        topic = str(snap.get("topic") or "")
+        if not topic:
+            preset = next(
+                (p for p in library_store.list_presets() if p.get("name") == old["preset"]),
+                None,
+            )
+            topic = str((preset or {}).get("topic", "") or "")
         return self.create_game_from_rules(
             json.loads(old["rules_json"]),
             name=old["name"],
             preset=old["preset"],
+            topic=topic or None,
+            cast=snap.get("cast"),
+            background_id=str(snap.get("backgroundId") or "") or None,
         )
 
     def create_game_from_rules(
@@ -604,6 +630,8 @@ class RoomHub:
         preset: str = "",
         topic: str | None = None,
         temp_characters: list[dict[str, Any]] | None = None,
+        cast: dict[str, Any] | None = None,
+        background_id: str | None = None,
     ) -> str:
         from ..engine.model import parse_rule_package
 
@@ -616,9 +644,15 @@ class RoomHub:
         session.rules_json = json.dumps(rules_data, ensure_ascii=False)
         if topic is not None:
             session.topic = topic
-        # 自定义规则包：库内角色按 slot 绑定（缺位回落内置角色），临时角色覆盖对应槽位
-        session.cast = build_cast(rules, None, temp_characters)
+        if cast:
+            # F-23：再来一局等场景直接继承给定的阵容（含音色/立绘/连接/临时标记）
+            session.cast = {str(k): dict(v) for k, v in cast.items() if isinstance(v, dict)}
+        else:
+            # 自定义规则包：库内角色按 slot 绑定（缺位回落内置角色），临时角色覆盖对应槽位
+            session.cast = build_cast(rules, None, temp_characters)
         _wire_memory(memory, engine, session.cast)
+        if background_id and material_store.get_material(background_id):
+            session.background_id = background_id
         _attach_hub(self, session)
         self.sessions[game_id] = session
         session.persist()
@@ -666,8 +700,11 @@ class RoomHub:
         if old_id and old_id != game_id:
             old = self.get_session(old_id)
             if old and old.engine.status == "running":
-                old.engine.pause("user")
-                old.persist([e for e in old.engine.events[-1:]])
+                _cancel_speech_synth(old)  # F-09：切走即停合成泵，不等断线计时
+                event = old.engine.pause("user")
+                _suspend_pending_timer(old)
+                _suspend_display_fallback(old)
+                old.persist([event])
         game_store.set_current(game_id)
 
 
@@ -1034,10 +1071,14 @@ async def room_websocket(websocket: WebSocket, game_id: str) -> None:
             await _handle_message(hub, session, websocket, message)
     except WebSocketDisconnect:
         session.connections.discard(websocket)
+        if not session.connections:
+            _cancel_speech_synth(session)  # F-09：最后一个连接离开立即停合成泵
         _arm_disconnect_timer(session, hub)
     except Exception as e:  # noqa: BLE001
         logger.exception("[room] 房间异常：%s", e)
         session.connections.discard(websocket)
+        if not session.connections:
+            _cancel_speech_synth(session)
         _arm_disconnect_timer(session, hub)
 
 
@@ -1058,9 +1099,136 @@ def _arm_disconnect_timer(session: RoomSession, hub: RoomHub) -> None:
             return
         event = session.engine.pause("viewer_lost")
         _suspend_pending_timer(session)
+        _suspend_display_fallback(session)
         session.persist([event])
 
     session.disconnect_timer = loop.call_later(VIEWER_LOST_TIMEOUT_S, _pause)
+
+
+def _cancel_speech_synth(session: RoomSession) -> None:
+    """立即取消当前展示的合成泵（F-09：断开/自动暂停不等 15 秒）。"""
+    if session.tts_task is not None and not session.tts_task.done():
+        session.tts_task.cancel()
+
+
+async def pause_game_session(session: RoomSession, reason: str = "user") -> GameEvent:
+    """统一暂停入口（F-09）：暂停引擎、取消合成任务、挂起计时并保存。
+
+    用户暂停、观看端断开、自动暂停都走这里；生成中的发言任务照旧跑完并暂存。
+    """
+    event = session.engine.pause(reason)  # type: ignore[arg-type]
+    _cancel_speech_synth(session)
+    _suspend_pending_timer(session)
+    _suspend_display_fallback(session)
+    session.persist([event])
+    return event
+
+
+# ----------------------------- 用户发言展示兜底（F-02） -----------------------------
+
+USER_DISPLAY_FALLBACK_S = 5.0
+
+
+def _arm_display_fallback(session: RoomSession) -> None:
+    """用户发言的展示指令下发后启动 5 秒兜底：页面没上报展示结束就自动推进。"""
+    _cancel_display_fallback(session)
+    session.display_fallback_deadline = time.monotonic() + USER_DISPLAY_FALLBACK_S
+    loop = asyncio.get_event_loop()
+    session.display_fallback_timer = loop.call_later(
+        USER_DISPLAY_FALLBACK_S,
+        lambda: asyncio.ensure_future(_on_display_fallback(session)),
+    )
+
+
+def _cancel_display_fallback(session: RoomSession) -> None:
+    if session.display_fallback_timer is not None:
+        session.display_fallback_timer.cancel()
+        session.display_fallback_timer = None
+    session.display_fallback_deadline = None
+    session.display_fallback_remaining = None
+
+
+def _suspend_display_fallback(session: RoomSession) -> None:
+    """暂停时冻结兜底倒计时（继续后按剩余时间走完）。"""
+    if session.display_fallback_timer is not None:
+        session.display_fallback_timer.cancel()
+        session.display_fallback_timer = None
+    if session.display_fallback_deadline is not None:
+        session.display_fallback_remaining = max(
+            0.0, session.display_fallback_deadline - time.monotonic()
+        )
+
+
+async def _on_display_fallback(session: RoomSession) -> None:
+    _cancel_display_fallback(session)
+    if session.displaying is None:
+        return
+    await _cmd_display_ended(session)
+
+
+def _resume_display_fallback(session: RoomSession) -> None:
+    """继续对局后按冻结的剩余时间恢复兜底倒计时。"""
+    if session.display_fallback_remaining is None:
+        return
+    remaining = session.display_fallback_remaining
+    session.display_fallback_remaining = None
+    if session.displaying is None or remaining <= 0:
+        _cancel_display_fallback(session)
+        return
+    session.display_fallback_deadline = time.monotonic() + remaining
+    loop = asyncio.get_event_loop()
+    session.display_fallback_timer = loop.call_later(
+        remaining, lambda: asyncio.ensure_future(_on_display_fallback(session))
+    )
+
+
+# ----------------------------- 指挥家后台执行（F-14） -----------------------------
+
+
+async def _broadcast_busy(session: RoomSession, busy: bool) -> None:
+    """忙碌状态广播：本局所有连接据此禁用/恢复输入框与「同意」按钮。"""
+    await session.broadcast(
+        {"type": "conductor_event", "kind": "busy", "busy": busy, "gameId": session.game_id}
+    )
+    await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+
+
+def _start_conductor_job(session: RoomSession, factory) -> None:
+    """把一件指挥家工作转交后台执行（同一对局同一时刻只执行一件）。
+
+    调用方必须先确认空闲（忙碌期间的指令在入口拒绝，RQ-1 不排队）。
+    """
+    session.conductor_job = asyncio.create_task(_run_conductor_job(session, factory))
+
+
+async def _run_conductor_job(session: RoomSession, factory) -> None:
+    session.conductor_busy = True
+    try:
+        await _broadcast_busy(session, True)
+    except Exception:  # noqa: BLE001 - 广播失败不阻塞执行
+        logger.warning("[room] 忙碌状态广播失败", exc_info=True)
+    try:
+        await factory()
+    except Exception as e:  # noqa: BLE001 - 后台任务不抛未捕获异常
+        logger.exception("[room] 指挥家后台任务失败：%s", e)
+    finally:
+        session.conductor_busy = False
+        session.conductor_job = None
+        try:
+            await _broadcast_busy(session, False)
+        except Exception:  # noqa: BLE001
+            logger.warning("[room] 空闲状态广播失败", exc_info=True)
+
+
+async def wait_conductor_idle(session: RoomSession, timeout: float = 5.0) -> bool:
+    """测试钩子（F-14 #10）：等待这一局的指挥家后台任务执行结束。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = session.conductor_job
+        if not session.conductor_busy and (job is None or job.done()):
+            return True
+        await asyncio.sleep(0.02)
+    return False
 
 
 # ----------------------------- 待选计时（F-04） -----------------------------
@@ -1184,6 +1352,8 @@ def _snapshot_payload(session: RoomSession) -> dict[str, Any]:
             "roleId": session.displaying["role_id"],
             "text": session.displaying["text"],
             "committed": session.displaying_committed,
+            # F-02：用户发言的纯文字展示标记（不合成语音；页面据此立即显示）
+            "userSpeech": bool(session.displaying.get("user_speech")),
             "resumeFrom": session.displaying.get("boundary", 0),
         }
     # 暂停保留行动权：快照仍指出恢复后的行动者（引擎语义保持"暂停不产出行动者"）
@@ -1226,6 +1396,8 @@ def _snapshot_payload(session: RoomSession) -> dict[str, Any]:
         "displaying": displaying,
         "staged": session.staged,
         "control": dict(engine.control),
+        # 指挥家忙碌状态（F-14 #8）：前端据此禁用/恢复输入框与「同意」按钮
+        "conductorBusy": session.conductor_busy,
         # 待选信息（F-04）：by=上一位发言者，candidates=合法候选，remainingSec=剩余倒计时
         "pendingChoice": {
             "by": engine.pending_pick_by or engine.actor,
@@ -1265,13 +1437,7 @@ async def _handle_message(
             await _cmd_start(hub, session)
         elif mtype == "pause":
             if engine.status == "running":
-                event = engine.pause("user")
-                session.persist([event])
-                # 冻结合成推送；恢复时页面以句边界 audio_sync 重新合成剩余句子（7.4）
-                if session.tts_task is not None and not session.tts_task.done():
-                    session.tts_task.cancel()
-                # 待选计时挂起：暂停期间不代选（F-04 #8）
-                _suspend_pending_timer(session)
+                event = await pause_game_session(session, "user")
                 await session.broadcast(
                     {"type": "event", "event": event.to_dict(), "gameId": session.game_id}
                 )
@@ -1314,9 +1480,10 @@ async def _handle_message(
         elif mtype == "display_ended":
             await _cmd_display_ended(session)
         elif mtype == "conductor_chat":
-            await _cmd_conductor_chat(session, str(message.get("text", "")))
+            # F-14：回合转交后台，循环立即返回；忙碌期间在入口拒绝
+            await _cmd_conductor_chat(session, str(message.get("text", "")), websocket)
         elif mtype == "resolve_pending":
-            await _cmd_resolve_pending(session, message)
+            await _cmd_resolve_pending(session, message, websocket)
         else:
             await websocket.send_text(
                 json.dumps(
@@ -1335,20 +1502,18 @@ async def _handle_message(
 
 
 async def start_game_session(hub: RoomHub, session: RoomSession) -> RoomSession | None:
-    """开始一个待开始对局；原进行中的对局自动暂停并通知其观看端（5.9）。
+    """开始一个待开始对局；其他进行中的对局自动暂停并通知其观看端（5.9 / F-09）。
 
     返回被自动暂停的原对局（没有则 None）。
     """
     old: RoomSession | None = None
-    old_id = game_store.get_current_game_id()
-    if old_id and old_id != session.game_id:
-        candidate = hub.get_session(old_id)
-        if candidate is not None and candidate.engine.status == "running":
-            event = candidate.engine.pause("user")
-            _suspend_pending_timer(candidate)
-            candidate.persist([event])
-            await candidate.broadcast_events([event])
-            await candidate.broadcast({"type": "game_update", **_snapshot_payload(candidate)})
+    for game_id, candidate in list(hub.sessions.items()):
+        if game_id == session.game_id or candidate.engine.status != "running":
+            continue
+        event = await pause_game_session(candidate, "user")
+        await candidate.broadcast_events([event])
+        await candidate.broadcast({"type": "game_update", **_snapshot_payload(candidate)})
+        if old is None:
             old = candidate
     hub.switch_current(session.game_id)
     events = session.engine.start()
@@ -1380,6 +1545,8 @@ async def resume_game_session(session: RoomSession) -> None:
             return
         _arm_pending_timer(session, remaining)
         return
+    # 用户发言展示的兜底倒计时按冻结的剩余时间恢复（F-02 #5）
+    _resume_display_fallback(session)
     # 恢复流水线：等待主持则跑主持，否则推进生成/展示
     await _advance_pipeline(session)
 
@@ -1389,12 +1556,21 @@ async def _cmd_resume(session: RoomSession) -> None:
 
 
 async def _run_hosting(session: RoomSession, kind: str) -> None:
-    """跑一次主持回合：LLM 产出 → host_complete；失败走模板。"""
+    """跑一次主持回合：LLM 产出 → host_complete；失败走模板。
+
+    F-14 #7：LLM 期间对局状态可能被房间命令改变（最典型：主持还没说完用户点了
+    暂停）——host_complete 遇到状态不符时按「操作不生效」处理并写错误事件，
+    不抛未捕获异常；冲突以暂停为准（RQ-11）。
+    """
     session.persist()
     announcement = await run_hosting_turn(session, kind)
-    events = session.engine.host_complete(
-        announcement, error=None if announcement else "主持回合失败"
-    )
+    engine = session.engine
+    if engine.status != "running" or not engine.waiting_hosting:
+        event = engine.note_error("hosting", "主持回合完成时对局已不在等待主持，主持词未生效")
+        session.persist([event])
+        await session.broadcast_events([event])
+        return
+    events = engine.host_complete(announcement, error=None if announcement else "主持回合失败")
     session.persist(events)
     await session.broadcast_events(events)
     await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
@@ -1472,6 +1648,7 @@ async def _show_staged(session: RoomSession) -> None:
         "boundary": 0,
         # AI 选人结果（F-03）：随展示提交传给引擎，提交时再校验
         "next_choice": staged.get("next_choice"),
+        "user_speech": False,
     }
     session.displaying_committed = False
     await session.broadcast(
@@ -1480,6 +1657,10 @@ async def _show_staged(session: RoomSession) -> None:
             "roleId": staged["role_id"],
             "text": staged["text"],
             "resumeFrom": 0,
+            # F-02 #3：committed=False 表示这是「等待提交」的 AI 发言，
+            # 页面上报展示开始时才提交
+            "committed": False,
+            "userSpeech": False,
             "gameId": session.game_id,
         }
     )
@@ -1488,7 +1669,12 @@ async def _show_staged(session: RoomSession) -> None:
 
 
 async def _cmd_display_started(session: RoomSession) -> None:
-    """展示开始 = 提交点（计划 5.2.4）。"""
+    """展示开始 = 提交点（计划 5.2.4）。
+
+    F-02 #3：是否提交由展示指令上的明确标记决定（displaying_committed）——
+    用户发言的展示在提交时已标记为已提交，这里直接跳过，不靠角色推断，
+    避免把展示期间预生成的下一位暂存发言误提交。
+    """
     if session.displaying is None or session.displaying_committed:
         return
     displaying = session.displaying
@@ -1521,6 +1707,7 @@ async def _pregenerate_next(session: RoomSession) -> None:
 
 
 async def _cmd_display_ended(session: RoomSession) -> None:
+    _cancel_display_fallback(session)  # 页面已上报：兜底计时作废（F-02）
     session.displaying = None
     session.displaying_committed = False
     await _advance_pipeline(session)
@@ -1574,7 +1761,7 @@ async def _cmd_release(session: RoomSession, role_id: str) -> None:
 
 
 async def _cmd_submit_speech(session: RoomSession, message: dict[str, Any]) -> None:
-    """用户以角色身份提交发言（文字接管 / 用户当值）。"""
+    """用户以角色身份提交发言（文字接管 / 用户当值；语音识别文本走同一路径）。"""
     engine = session.engine
     text = str(message.get("text", "")).strip()
     if not text:
@@ -1595,6 +1782,31 @@ async def _cmd_submit_speech(session: RoomSession, message: dict[str, Any]) -> N
         _arm_pending_timer(session)
     await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
     await _advance_pipeline(session)
+    # F-02：用户发言提交成功后，为该角色下发纯文字展示指令（已提交内容，不合成语音）
+    speech_events = [e for e in events if e.type == "speech"]
+    if speech_events:
+        shown = str(speech_events[0].payload.get("text", ""))
+        _cancel_display_fallback(session)
+        session.displaying = {
+            "role_id": actor,
+            "text": shown,
+            "boundary": 0,
+            "user_speech": True,
+        }
+        # 已提交的内容：展示开始上报不得再次提交（判定依据是明确标记，不再猜角色）
+        session.displaying_committed = True
+        await session.broadcast(
+            {
+                "type": "display_command",
+                "roleId": actor,
+                "text": shown,
+                "resumeFrom": 0,
+                "committed": True,
+                "userSpeech": True,
+                "gameId": session.game_id,
+            }
+        )
+        _arm_display_fallback(session)
 
 
 async def propose_pending(
@@ -1705,8 +1917,15 @@ def _brief(value: Any, limit: int = 160) -> str:
     return s if len(s) <= limit else s[:limit] + "…"
 
 
-async def _cmd_resolve_pending(session: RoomSession, message: dict[str, Any]) -> None:
-    """确认卡片回复：裁决 / 工具调用（阶段 10 统一）/ 旧卡片兼容。"""
+async def _cmd_resolve_pending(
+    session: RoomSession, message: dict[str, Any], websocket: WebSocket | None = None
+) -> None:
+    """确认卡片回复：裁决 / 工具调用（阶段 10 统一）/ 旧卡片兼容。
+
+    已同意的工具执行转交后台（F-14）：卡片立刻消失、工作记录立刻写「已受理」，
+    执行结果稍后由后台写入；忙碌期间收到的「同意」拒绝并提示（卡片留在原处），
+    「不同意」只记录意见、照常可用。
+    """
     from .conductor_tools import (
         PENDING_DELETE_GAME,
         PENDING_END_GAME,
@@ -1719,6 +1938,24 @@ async def _cmd_resolve_pending(session: RoomSession, message: dict[str, Any]) ->
     approved = bool(message.get("approved"))
     note = str(message.get("note") or "")
     pending_id = str(message.get("pendingId", ""))
+    row = game_store.load_pending(pending_id)
+    if (
+        websocket is not None
+        and approved
+        and session.conductor_busy
+        and (row or {}).get("kind") == PENDING_TOOL_CALL
+    ):
+        await websocket.send_text(
+            json.dumps(
+                {
+                    "type": "error",
+                    "detail": "指挥家正在处理，请稍候",
+                    "gameId": session.game_id,
+                },
+                ensure_ascii=False,
+            )
+        )
+        return
     row = game_store.resolve_pending(pending_id, "resolved", note or None)
     payload = (row or {}).get("payload") or {}
     kind = (row or {}).get("kind") or PENDING_VERDICT
@@ -1731,6 +1968,8 @@ async def _cmd_resolve_pending(session: RoomSession, message: dict[str, Any]) ->
     if kind == PENDING_TOOL_CALL:
         # 计划 6.4：同意后按卡片里记录的原始调用（工具名 + 参数原样）直接执行，
         # 不经过模型重发；不同意则记录意见、不执行。
+        # F-14：执行转交后台——卡片立刻消失、记录立刻更新、工作记录立刻写「已受理」，
+        # 执行结果稍后由后台写入；期间「暂停」等房间命令照常即时生效。
         tool_name = str(payload.get("tool") or "")
         args_raw = payload.get("args") or {}
         summary = str(payload.get("summary") or tool_name)
@@ -1745,19 +1984,24 @@ async def _cmd_resolve_pending(session: RoomSession, message: dict[str, Any]) ->
         elif session.hub is None:
             await work("⚠️ 房间未就绪，无法执行已确认的操作")
         else:
-            from .conductor_tools import build_conductor_tools
+            await work(f"✅ 已受理「{summary}」，开始执行")
 
-            tools, _schemas = build_conductor_tools(session, session.hub, authorized=True)
-            tool = tools.get(tool_name)
-            if tool is None:
-                await work(f"⚠️ 未知工具：{tool_name}")
-            else:
+            async def execute() -> None:
+                from .conductor_tools import build_conductor_tools
+
+                tools, _schemas = build_conductor_tools(session, session.hub, authorized=True)
+                tool = tools.get(tool_name)
+                if tool is None:
+                    await work(f"⚠️ 未知工具：{tool_name}")
+                    return
                 try:
                     args_obj = tool.args_schema.model_validate(args_raw)
                     result = await tool.run(args_obj)
                     await work(f"✅ 已执行「{summary}」：{_brief(result)}")
-                except Exception as e:  # noqa: BLE001
+                except Exception as e:  # noqa: BLE001 - 如实写进工作记录，不抛未捕获异常
                     await work(f"⚠️ 执行「{summary}」失败：{e}")
+
+            _start_conductor_job(session, execute)
     elif kind == PENDING_VERDICT:
         events = engine.resolve_verdict(approved, note)
         session.persist(events)
@@ -1854,13 +2098,102 @@ CONDUCTOR_SYSTEM_PROMPT = (
 )
 
 
-def _conductor_history(game_id: str, limit: int = 20) -> list[Any]:
-    """把近期指挥家工作对话还原成消息（只取用户与指挥家的正式发言）。"""
+CONDUCTOR_RECENT_KEEP = 20  # 摘要之外保留的近期原文条数
+
+
+def _conductor_window() -> tuple[int, float]:
+    """压缩窗口取默认文字连接的上下文窗口与压缩比；没填用 256K / 80%（F-21）。"""
+    try:
+        record = provider_store.default_connection("text")
+    except Exception:  # noqa: BLE001
+        record = None
+    if record is None:
+        return 256_000, 0.8
+    window = int(record.get("contextWindow") or 0) or 256_000
+    try:
+        ratio = float(record.get("compressionRatio") or 0)
+    except (TypeError, ValueError):
+        ratio = 0.0
+    if not 0 < ratio <= 1:
+        ratio = 0.8
+    return window, ratio
+
+
+def _conductor_history(game_id: str, limit: int = CONDUCTOR_RECENT_KEEP) -> list[Any]:
+    """近期指挥家工作对话还原成消息（同步版，不做压缩；测试与兜底用）。"""
     from langchain_core.messages import AIMessage, HumanMessage
 
     chats = game_store.load_conductor_chats(game_id)
     messages: list[Any] = []
     for chat in chats[-limit:]:
+        role = chat.get("role")
+        content = str(chat.get("content", ""))
+        if role == "user":
+            messages.append(HumanMessage(content=content))
+        elif role == "conductor":
+            messages.append(AIMessage(content=content))
+    return messages
+
+
+async def _compress_conductor_history(game_id: str) -> list[Any]:
+    """按窗口压缩指挥家工作对话（F-21）：摘要 + 最近 20 条原文。
+
+    - 窗口与阈值取默认文字连接；用量沿用角色记忆的保守估算（按字符估算）；
+    - 达到阈值时把「最近 20 条之前」的对话压成一段摘要（保留当前任务、
+      已确认事项、用户偏好），摘要作为带特殊标记的记录落库、每次覆盖；
+    - 摘要失败不中断回合，沿用未压缩的历史。
+    """
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    chats = game_store.load_conductor_chats(game_id)
+    older = chats[:-CONDUCTOR_RECENT_KEEP]
+    recent = chats[-CONDUCTOR_RECENT_KEEP:]
+    summary_text = game_store.load_conductor_summary()
+
+    window, ratio = _conductor_window()
+    # 保守估算：整份上下文（摘要 + 更早 + 近期原文）按字符数计（无真实 usage 锚点）
+    estimate = len(summary_text) + sum(len(str(c.get("content", ""))) for c in chats)
+    compressed = False
+    if older and estimate >= window * ratio:
+        transcript = "\n".join(
+            f"{'用户' if c.get('role') == 'user' else '指挥家'}：{c.get('content', '')}"
+            for c in older
+        )
+        try:
+            llm = _default_llm()
+            text, _usage = await llm(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "你是辩论赛主持人的助手。请把下面这段主持人此前的对话记录压缩成"
+                            "一份供主持人自己回看的工作摘要：必须保留当前正在进行的任务、"
+                            "用户已确认的事项与决定、用户的偏好与要求，其余寒暄与过程细节"
+                            "可以省略。直接输出摘要正文。"
+                        ),
+                    },
+                    {"role": "user", "content": transcript},
+                ],
+                0.2,
+                512,
+                "off",
+            )
+            digest = text.strip()
+            if digest:
+                game_store.save_conductor_summary(digest)
+                summary_text = digest
+                compressed = True
+        except Exception as e:  # noqa: BLE001 - 摘要失败沿用未压缩历史
+            logger.warning("[room] 指挥家对话压缩失败，沿用未压缩历史：%s", e)
+
+    messages: list[Any] = []
+    if summary_text:
+        from langchain_core.messages import SystemMessage
+
+        messages.append(SystemMessage(content=f"（此前工作对话的摘要）{summary_text}"))
+    # 压缩成功：摘要 + 最近 20 条原文（F-21 #3）；失败：沿用未压缩的全部历史
+    body = recent if compressed else chats
+    for chat in body:
         role = chat.get("role")
         content = str(chat.get("content", ""))
         if role == "user":
@@ -1896,8 +2229,10 @@ def _final_assistant_text(messages: list[Any]) -> str:
     return ""
 
 
-async def _cmd_conductor_chat(session: RoomSession, text: str) -> None:
-    """指挥家通道（计划 9）：Agent 循环 + 工具表；工具事件实时进工作记录。"""
+async def _cmd_conductor_chat(
+    session: RoomSession, text: str, websocket: WebSocket | None = None
+) -> None:
+    """指挥家通道（计划 9 / F-14）：回合转交后台，房间消息循环立即返回。"""
     text = text.strip()
     if not text:
         return
@@ -1906,6 +2241,7 @@ async def _cmd_conductor_chat(session: RoomSession, text: str) -> None:
         session, {"type": "conductor_event", "kind": "user_message", "text": text}
     )
     if session.conductor_busy:
+        # RQ-1 不排队：忙碌期间不接受新指令（页面会禁用输入框；这是直接发消息的提示）
         await _conductor_emit(
             session,
             {
@@ -1915,11 +2251,11 @@ async def _cmd_conductor_chat(session: RoomSession, text: str) -> None:
             },
         )
         return
-    session.conductor_busy = True
-    try:
+
+    async def job() -> None:
         await _run_conductor_agent(session, text)
-    finally:
-        session.conductor_busy = False
+
+    _start_conductor_job(session, job)
 
 
 async def _conductor_query(**kwargs: Any) -> list[Any]:
@@ -1945,7 +2281,7 @@ async def _run_conductor_agent(session: RoomSession, text: str) -> None:
     tools, schemas = build_conductor_tools(session, hub)
     messages = (
         [SystemMessage(content=CONDUCTOR_SYSTEM_PROMPT + _conductor_context_note(session))]
-        + _conductor_history(session.game_id)
+        + await _compress_conductor_history(session.game_id)
         + [HumanMessage(content=text)]
     )
 

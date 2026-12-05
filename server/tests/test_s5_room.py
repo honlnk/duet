@@ -336,13 +336,20 @@ def test_reconnect_snapshot_and_viewer_lost_pause(room_client, monkeypatch):
 
 
 def test_create_pending_and_rematch(room_client):
-    """验收 5：从预设创建进入待开始；再来一局生成新的待开始对局。"""
+    """验收 5：从预设创建进入待开始；已结束的对局再来一局生成新的待开始对局。"""
     game_id = _create_game(room_client)
     with room_client.websocket_connect(f"/ws/room/{game_id}") as ws:
         snap = json.loads(ws.receive_text())
         assert snap["status"] == "pending"
     new_id = _create_game(room_client)
     assert new_id != game_id
+    # 未结束的对局不能再来一局（F-23）
+    resp = room_client.post(f"/api/games/{game_id}/rematch")
+    assert resp.status_code == 400
+    # 结束后可以再来一局
+    session = room_mod.hub.get_session(game_id)
+    session.engine.end("user_request")
+    session.persist()
     resp = room_client.post(f"/api/games/{game_id}/rematch")
     assert resp.status_code == 200
     rematch_id = resp.json()["gameId"]

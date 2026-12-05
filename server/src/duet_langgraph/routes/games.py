@@ -155,7 +155,7 @@ async def rematch(game_id: str) -> dict:
     try:
         new_id = hub.rematch(game_id)
     except ValueError as e:
-        return JSONResponse({"error": str(e)}, status_code=404)
+        return JSONResponse({"error": str(e)}, status_code=400)
     return {"gameId": new_id}
 
 
