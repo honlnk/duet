@@ -85,12 +85,26 @@ def _http_error(status: int, body: str) -> ServiceProbeError:
     return ServiceProbeError(f"上游返回 {status}{hint}：{body}")
 
 
+def _ensure_credential(value: Any, label: str) -> None:
+    """凭证会进 HTTP header，非 ASCII 或含空白时报可读原因而不是 UnicodeEncodeError。"""
+    text = str(value or "")
+    if text and not text.isascii():
+        raise ServiceProbeError(
+            f"{label}含非 ASCII 字符（可能是残留的中文占位文本），请填写真实凭证"
+        )
+    if any(ch.isspace() for ch in text):
+        raise ServiceProbeError(f"{label}含空白字符，请检查复制时是否带入了空格或换行")
+
+
 def _auth_headers(record: dict[str, Any]) -> dict[str, str]:
     if record.get("authMode") == "appAccess":
+        _ensure_credential(record.get("appId", ""), "应用标识")
+        _ensure_credential(record.get("accessToken", ""), "访问令牌")
         return {
             "X-Api-App-Id": record.get("appId", ""),
             "X-Api-Access-Key": record.get("accessToken", ""),
         }
+    _ensure_credential(record.get("apiKey", ""), "密钥")
     return {"X-Api-Key": record.get("apiKey", "")}
 
 
@@ -102,6 +116,7 @@ async def test_text(record: dict[str, Any]) -> dict[str, Any]:
     model = record.get("model", "")
     api_key = record.get("apiKey", "")
     protocol = record.get("protocol", "openai")
+    _ensure_credential(api_key, "密钥")
 
     async with httpx.AsyncClient(timeout=TIMEOUT_S) as client:
         if protocol == "anthropic":
@@ -183,6 +198,7 @@ async def _synthesize_tts_3(
 ) -> tuple[bytes, str]:
     base = record.get("baseUrl", "")
     url = _join(base, f"/api/v3/text-to-speech/{quote(voice_id, safe='')}/streaming")
+    _ensure_credential(record.get("apiKey", ""), "密钥")
     headers = {"X-Api-Key": record.get("apiKey", ""), "X-Request-Id": str(uuid.uuid4())}
     body = {
         "text": text,
@@ -429,6 +445,7 @@ async def test_asr(record: dict[str, Any]) -> dict[str, Any]:
 async def test_image(record: dict[str, Any]) -> dict[str, Any]:
     base = record.get("baseUrl", "").rstrip("/")
     url = _join(base, "/api/v3/images/generations")
+    _ensure_credential(record.get("apiKey", ""), "密钥")
     headers = {"Authorization": f"Bearer {record.get('apiKey', '')}"}
     body = {
         "model": record.get("model") or "doubao-seedream-5-5",

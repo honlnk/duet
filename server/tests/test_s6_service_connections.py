@@ -509,6 +509,59 @@ def test_image_connection_test_success_and_failure(tmp_path, monkeypatch):
     assert "bad size" in body["detail"]
 
 
+def test_non_ascii_or_blank_credential_reports_readable_reason(tmp_path, monkeypatch):
+    """凭证进 HTTP header 前先校验，避免把 UnicodeEncodeError 直接抛给用户。"""
+    client = make_client(tmp_path, monkeypatch)
+    calls = []
+    install_fake_http(monkeypatch, [], calls)
+
+    # 中文占位文本：生图连接（Bearer header）
+    res = client.post(
+        "/api/service-connections/test",
+        json={
+            "category": "image",
+            "name": "占位",
+            "apiKey": "在此填入真实密钥",
+            "baseUrl": "https://ark.example.com",
+        },
+    )
+    body = res.json()
+    assert body["ok"] is False
+    assert "非 ASCII" in body["detail"]
+    assert "UnicodeEncodeError" not in body["detail"]
+    assert calls == []  # 未发出请求
+
+    # 语音合成（X-Api-Key header）
+    res = client.post(
+        "/api/service-connections/test",
+        json={
+            "category": "tts",
+            "name": "占位合成",
+            "apiKey": "在此填入真实密钥",
+            "baseUrl": "https://speech.example.com",
+            "generation": "3.0",
+        },
+    )
+    body = res.json()
+    assert body["ok"] is False
+    assert "非 ASCII" in body["detail"]
+
+    # 带空白字符的密钥（复制时常见）
+    res = client.post(
+        "/api/service-connections/test",
+        json={
+            "category": "asr",
+            "name": "带空格",
+            "apiKey": "speech key 123",
+            "baseUrl": "wss://speech.example.com",
+        },
+    )
+    body = res.json()
+    assert body["ok"] is False
+    assert "空白字符" in body["detail"]
+    assert calls == []
+
+
 def test_voices_catalog_and_preview(tmp_path, monkeypatch):
     client = make_client(tmp_path, monkeypatch)
     all_voices = client.get("/api/voices").json()

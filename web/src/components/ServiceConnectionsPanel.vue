@@ -838,6 +838,26 @@ function endpointVariantLabel(variant: AsrEndpointVariant | undefined): string {
               :placeholder="editing === 'new' ? '必填' : '留空表示不修改'"
               class="w-full rounded-md border border-border-subtle bg-white px-2.5 py-1.5 text-sm text-text-main outline-none focus:border-accent focus:ring-1 focus:ring-accent"
             />
+            <p v-if="activeCategory === 'image'" class="text-[11px] text-text-muted">
+              在
+              <a
+                href="https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey"
+                target="_blank"
+                rel="noreferrer"
+                class="text-accent hover:underline"
+              >方舟控制台 · API Key 管理</a>
+              创建（<code>ark-</code> 开头），并确认已开通对应生图模型。
+            </p>
+            <p v-else-if="activeCategory === 'tts' || activeCategory === 'asr'" class="text-[11px] text-text-muted">
+              在
+              <a
+                href="https://console.volcengine.com/speech/new/setting/apikeys?projectName=default"
+                target="_blank"
+                rel="noreferrer"
+                class="text-accent hover:underline"
+              >豆包语音控制台 · API Key</a>
+              创建。<strong>语音 Key 与方舟 Ark Key 不通用</strong>，填 Ark Key 会报 401。
+            </p>
           </div>
 
           <!-- 应用标识 + 访问令牌 -->
