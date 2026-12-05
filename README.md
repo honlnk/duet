@@ -184,7 +184,7 @@ duet/
 ## 文档
 
 - [文档索引](docs/README.md)
-- [开发计划与施工日志](docs/开发计划-AI陪玩小屋.md)
+- [开发计划与施工日志](docs/plan/开发计划-AI陪玩小屋.md)
 - [规则包格式说明](docs/规则包格式说明.md)
 - [后端说明](server/README.md)
 - [npm 包说明](packaging/npm/README.md)
