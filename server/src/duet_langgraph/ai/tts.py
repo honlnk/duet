@@ -91,27 +91,56 @@ def speech_rate_for_2_0(ratio: float) -> int:
 _SENTENCE_ENDINGS = "。！？；!?;…"
 
 
+def _raw_sentence_ranges(text: str, max_len: int) -> list[tuple[int, int]]:
+    """切分的原始范围（左闭右开，含首尾空白）：句末标点处断开。
+
+    剩余无标点的部分先按 max_len 硬切，过短的尾巴并入上一句。
+    """
+    ranges: list[tuple[int, int]] = []
+    start = 0
+    for i, ch in enumerate(text):
+        if ch in _SENTENCE_ENDINGS:
+            ranges.append((start, i + 1))
+            start = i + 1
+    if start < len(text):
+        while len(text) - start > max_len:
+            ranges.append((start, start + max_len))
+            start += max_len
+        if start < len(text):
+            if ranges and (ranges[-1][1] - ranges[-1][0]) + (len(text) - start) <= max_len:
+                ranges[-1] = (ranges[-1][0], len(text))
+            else:
+                ranges.append((start, len(text)))
+    return ranges
+
+
+def sentence_spans(text: str, max_len: int = 200) -> list[tuple[int, int]]:
+    """每句在原文中的范围（左闭右开，不含首尾空白），单位是 Python 码点。"""
+    spans: list[tuple[int, int]] = []
+    for start, end in _raw_sentence_ranges(text, max_len):
+        raw = text[start:end]
+        s = start + (len(raw) - len(raw.lstrip()))
+        e = end - (len(raw) - len(raw.rstrip()))
+        if s < e:
+            spans.append((s, e))
+    return spans
+
+
+def sentence_offsets(text: str, max_len: int = 200) -> list[list[int]]:
+    """每句的起止位置，按 UTF-16 代码单元计，与页面 JavaScript 字符串下标一致。
+
+    下发给页面的展示指令和快照用这一份：基本平面以外的字符（表情、部分生僻字）
+    在页面占两个单元，码点下标不能直接下发。
+    """
+    units = [0]
+    for ch in text:
+        units.append(units[-1] + (2 if ord(ch) > 0xFFFF else 1))
+    return [[units[s], units[e]] for s, e in sentence_spans(text, max_len)]
+
+
 def split_sentences(text: str, max_len: int = 200) -> list[str]:
     """按句末标点切分（保留标点）；超长无标点的整段按 max_len 硬切。"""
-    parts: list[str] = []
-    buf: list[str] = []
-    for ch in text:
-        buf.append(ch)
-        if ch in _SENTENCE_ENDINGS:
-            parts.append("".join(buf))
-            buf = []
-    if buf:
-        rest = "".join(buf)
-        # 剩余无句末标点：与上一句合并过短时并入，超长时硬切
-        while len(rest) > max_len:
-            parts.append(rest[:max_len])
-            rest = rest[max_len:]
-        if rest:
-            if parts and len(parts[-1]) + len(rest) <= max_len:
-                parts[-1] += rest
-            else:
-                parts.append(rest)
-    return [p for p in (s.strip() for s in parts) if p]
+    return [text[s:e] for s, e in sentence_spans(text, max_len)]
 
 
 def pcm_duration_seconds(data: bytes, sample_rate: int = SAMPLE_RATE) -> float:

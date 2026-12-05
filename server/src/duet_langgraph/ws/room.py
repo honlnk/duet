@@ -432,6 +432,8 @@ class RoomSession:
         self.generate_role: str | None = None  # 在途生成对应的角色（接管时取消用）
         self.displaying: dict[str, Any] | None = None  # {role_id, text, committed, boundary}
         self.displaying_committed = False
+        # 展示编号（F-01）：每开始一条展示加一，随展示指令和快照下发
+        self.display_seq = 0
         # 对局阵容（F-25）：槽位 → 角色快照，建局时固化、随快照持久化
         self.cast: dict[str, dict[str, Any]] = {}
         # 语音合成（计划 7）：当前展示的合成任务
@@ -1357,6 +1359,7 @@ def _snapshot_payload(session: RoomSession) -> dict[str, Any]:
             # F-02：用户发言的纯文字展示标记（不合成语音；页面据此立即显示）
             "userSpeech": bool(session.displaying.get("user_speech")),
             "resumeFrom": session.displaying.get("boundary", 0),
+            **_display_markers(session),
         }
     # 暂停保留行动权：快照仍指出恢复后的行动者（引擎语义保持"暂停不产出行动者"）
     actor = engine.current_actor()
@@ -1639,19 +1642,58 @@ async def _generate_task(session: RoomSession, role_id: str) -> None:
         session.generate_role = None
 
 
+def _begin_display(
+    session: RoomSession,
+    role_id: str,
+    text: str,
+    *,
+    user_speech: bool,
+    next_choice: str | None = None,
+) -> None:
+    """开始一条新的展示：编号加一，并记下每句的起止位置（F-01）。
+
+    句子位置与语音合成用同一段切法，页面照着它揭示文字、不再自己切句，
+    句子序号两边才对得上。
+    """
+    from ..ai import tts as tts_mod
+
+    session.display_seq += 1
+    session.displaying = {
+        "role_id": role_id,
+        "text": text,
+        "boundary": 0,
+        "next_choice": next_choice,
+        "user_speech": user_speech,
+        "seq": session.display_seq,
+        "spans": tts_mod.sentence_offsets(text),
+    }
+
+
+def _display_markers(session: RoomSession) -> dict[str, Any]:
+    """当前展示的编号与每句起止位置（F-01）：展示指令和快照都带上。
+
+    页面靠编号判断「还是同一条展示」，状态更新不会把展示重启一遍。
+    """
+    displaying = session.displaying or {}
+    return {
+        "displaySeq": displaying.get("seq", 0),
+        "sentences": displaying.get("spans", []),
+    }
+
+
 async def _show_staged(session: RoomSession) -> None:
     """把暂存内容推给页面展示（等待 display_started 提交）。"""
     if session.staged is None or session.displaying is not None:
         return
     staged = session.staged
-    session.displaying = {
-        "role_id": staged["role_id"],
-        "text": staged["text"],
-        "boundary": 0,
+    _begin_display(
+        session,
+        staged["role_id"],
+        staged["text"],
+        user_speech=False,
         # AI 选人结果（F-03）：随展示提交传给引擎，提交时再校验
-        "next_choice": staged.get("next_choice"),
-        "user_speech": False,
-    }
+        next_choice=staged.get("next_choice"),
+    )
     session.displaying_committed = False
     await session.broadcast(
         {
@@ -1663,6 +1705,7 @@ async def _show_staged(session: RoomSession) -> None:
             # 页面上报展示开始时才提交
             "committed": False,
             "userSpeech": False,
+            **_display_markers(session),
             "gameId": session.game_id,
         }
     )
@@ -1812,12 +1855,7 @@ async def _cmd_submit_speech(session: RoomSession, message: dict[str, Any]) -> N
     if speech_events:
         shown = str(speech_events[0].payload.get("text", ""))
         _cancel_display_fallback(session)
-        session.displaying = {
-            "role_id": actor,
-            "text": shown,
-            "boundary": 0,
-            "user_speech": True,
-        }
+        _begin_display(session, actor, shown, user_speech=True)
         # 已提交的内容：展示开始上报不得再次提交（判定依据是明确标记，不再猜角色）
         session.displaying_committed = True
         await session.broadcast(
@@ -1828,6 +1866,7 @@ async def _cmd_submit_speech(session: RoomSession, message: dict[str, Any]) -> N
                 "resumeFrom": 0,
                 "committed": True,
                 "userSpeech": True,
+                **_display_markers(session),
                 "gameId": session.game_id,
             }
         )
