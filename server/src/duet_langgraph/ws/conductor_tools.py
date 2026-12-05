@@ -1712,10 +1712,12 @@ class SkipCurrentActionTool(_Tool):
         return None
 
     async def _run(self, args: SkipCurrentActionArgs) -> str:
-        from .room import _advance_pipeline
+        from .room import _advance_pipeline, _void_uncommitted_speech
 
         session = self.ctx.session
         engine = session.engine
+        # 被跳过角色还没提交的发言作废（在途生成、暂存），否则会记到下一位头上
+        await _void_uncommitted_speech(session)
         events = engine.skip_action(reason=args.reason.strip() or "指挥家跳过")
         skipped = events[0].source
         completed = engine.waiting_hosting  # 先取状态：推进流水线可能跑完主持过渡
@@ -1783,6 +1785,8 @@ class SwitchStageTool(_Tool):
         return None
 
     async def _run(self, args: SwitchStageArgs) -> str:
+        from .room import _advance_pipeline, _void_uncommitted_speech
+
         session = self.ctx.session
         engine = session.engine
         if not args.targetStageId:
@@ -1795,10 +1799,14 @@ class SwitchStageTool(_Tool):
         target = self._target_index(args.targetStageId)
         if target is None:
             return f"阶段不存在：{args.targetStageId}"
+        # 旧阶段还没提交的发言作废（在途生成、暂存），不把它带进新阶段
+        await _void_uncommitted_speech(session)
         events = engine.force_switch_stage(target, reason=args.reason.strip())
         session.persist(events)
         await session.broadcast_events(events)
         await session.broadcast({"type": "game_update", **_snap(session)})
+        # 新阶段由此开始推进（等待主持就跑主持过渡，否则给新行动者起生成）
+        await _advance_pipeline(session)
         skipped = events[0].payload.get("skippedStages") or []
         stage = engine.stage()
         note = f"，跳过了 {len(skipped)} 个阶段" if skipped else ""

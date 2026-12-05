@@ -1682,6 +1682,11 @@ async def _cmd_display_started(session: RoomSession) -> None:
     displaying = session.displaying
     if session.staged is None or session.staged["role_id"] != displaying["role_id"]:
         return  # 重启恢复的展示：已提交过，不重复扣额度
+    if session.engine.status == "running" and session.engine.actor != displaying["role_id"]:
+        # 行动权已不在这位角色手里（跳过/切阶段后残留的暂存）：提交会记到当前
+        # 行动者头上，所以不提交，残留的暂存一并作废
+        session.staged = None
+        return
     events = session.engine.submit_speech(
         displaying["text"], next_choice=displaying.get("next_choice")
     )
@@ -1715,6 +1720,24 @@ async def _cmd_display_ended(session: RoomSession) -> None:
     await _advance_pipeline(session)
     if session.staged is not None and session.displaying is None:
         await _show_staged(session)
+
+
+async def _void_uncommitted_speech(session: RoomSession) -> None:
+    """行动权即将被跳过或切阶段改掉时，作废还没提交的发言（F-19）。
+
+    暂存的发言直接丢弃；在途生成取消并等它收尾——不等的话流水线会以为还有
+    生成在跑，不给新行动者起生成。已经开始展示但还没提交的那句留在页面上
+    说完，提交点不会再提交它（与接管一致：开了口的说完，没开口的作废）。
+    """
+    session.staged = None
+    task = session.generate_task
+    if task is None:
+        return
+    task.cancel()
+    results = await asyncio.gather(task, return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+            logger.warning("[room] 作废在途发言时，生成任务异常退出：%r", result)
 
 
 async def _cmd_takeover(session: RoomSession, role_id: str) -> None:
