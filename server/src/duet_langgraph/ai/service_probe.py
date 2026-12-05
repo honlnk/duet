@@ -22,30 +22,27 @@ from urllib.parse import quote
 
 import httpx
 
+from .asr_frames import (  # noqa: F401 —— 帧协议常量供阶段 1 测试与客户端共用
+    COMP_GZIP,
+    COMP_NONE,
+    FLAG_LAST_NO_SEQ,
+    FLAG_NONE,
+    MSG_AUDIO_ONLY,
+    MSG_ERROR,
+    MSG_FULL_REQUEST,
+    MSG_FULL_RESPONSE,
+    SERIAL_JSON,
+    SERIAL_RAW,
+    decode_frame,
+    encode_frame,
+)
+from .asr_frames import (
+    ERROR_HINTS as ASR_ERROR_HINTS,
+)
+
 TIMEOUT_S = 20.0
 
-# ASR 二进制帧常量（官方文档 asr_doc.md §3）
-_PROTO_VERSION = 0b0001
-_HEADER_SIZE = 0b0001
-MSG_FULL_REQUEST = 0b0001
-MSG_AUDIO_ONLY = 0b0010
-MSG_FULL_RESPONSE = 0b1001
-MSG_ERROR = 0b1111
-FLAG_NONE = 0b0000
-FLAG_LAST_NO_SEQ = 0b0010
-SERIAL_RAW = 0b0000
-SERIAL_JSON = 0b0001
-COMP_NONE = 0b0000
-COMP_GZIP = 0b0001
-
 ASR_EMPTY_AUDIO = 45000002
-ASR_ERROR_HINTS: dict[int, str] = {
-    45000001: "参数无效",
-    45000002: "空音频",
-    45000081: "等包超时",
-    45000151: "音频格式错误",
-    55000031: "服务繁忙",
-}
 
 DEFAULT_PREVIEW_TEXT = "你好，这是语音连接的试听。"
 
@@ -290,58 +287,6 @@ async def test_tts(record: dict[str, Any], voice_id: str) -> dict[str, Any]:
 
 
 # ----------------------------- 语音识别（二进制帧） -----------------------------
-
-
-def encode_frame(
-    message_type: int,
-    flags: int,
-    serialization: int,
-    compression: int,
-    payload: bytes,
-) -> bytes:
-    """按官方协议组帧：4 字节帧头 + 4 字节大端负载长度 + 负载。"""
-    header = bytes(
-        (
-            (_PROTO_VERSION << 4) | _HEADER_SIZE,
-            (message_type << 4) | flags,
-            (serialization << 4) | compression,
-            0,
-        )
-    )
-    return header + len(payload).to_bytes(4, "big") + payload
-
-
-def decode_frame(data: bytes) -> dict[str, Any]:
-    """解析服务端响应帧；错误帧返回 errorCode/errorMessage。"""
-    if len(data) < 8:
-        raise ServiceProbeError("响应帧长度不足")
-    b0, b1, b2, _ = data[:4]
-    message_type = b1 >> 4
-    serialization = b2 >> 4
-    compression = b2 & 0x0F
-    size = int.from_bytes(data[4:8], "big")
-    payload = data[8 : 8 + size]
-    if compression == COMP_GZIP and payload:
-        try:
-            payload = gzip.decompress(payload)
-        except OSError as e:
-            raise ServiceProbeError(f"响应负载解压失败：{e}") from e
-
-    if message_type == MSG_ERROR:
-        if len(payload) < 8:
-            raise ServiceProbeError("错误帧长度不足")
-        code = int.from_bytes(payload[:4], "big")
-        msg_size = int.from_bytes(payload[4:8], "big")
-        message = payload[8 : 8 + msg_size].decode("utf-8", errors="replace")
-        return {"messageType": message_type, "errorCode": code, "errorMessage": message}
-
-    parsed: Any = payload
-    if serialization == SERIAL_JSON and payload:
-        try:
-            parsed = json.loads(payload)
-        except json.JSONDecodeError:
-            parsed = payload.decode("utf-8", errors="replace")
-    return {"messageType": message_type, "payload": parsed}
 
 
 def build_asr_config(record: dict[str, Any]) -> dict[str, Any]:

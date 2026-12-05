@@ -27,12 +27,18 @@ from .routes import (
     providers,
     service_connections,
 )
+from .routes import (
+    materials as materials_routes,
+)
+from .store import materials as material_store
 from .store import providers as provider_store
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     provider_store.validate_providers()
+    # 内置素材随包发布，首次运行播种（幂等）
+    material_store.seed_builtins()
     yield
 
 
@@ -96,6 +102,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(providers.router)
     app.include_router(service_connections.router)
+    app.include_router(materials_routes.router)
     app.include_router(pricing.router)
     app.include_router(exchange.router)
     _register_static(app)

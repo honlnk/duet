@@ -1,0 +1,83 @@
+[
+  {
+    "id": "portrait-zheng1",
+    "name": "沈知微立绘",
+    "kind": "portrait",
+    "file": "portrait-zheng1.png",
+    "origin": "builtin",
+    "prompt": "知性沉稳的年轻女性辩手，齐肩深棕短发，深蓝色西装外套，白衬衫，手持一叠讲稿，表情从容自信。扁平厚涂插画，微Q版约三头身，半身像，正面偏四分之三角度，柔和描边，高饱和但低对比的暖色系配色，竖版构图，人物完整不裁切，纯透明背景，无文字，无边框。",
+    "model": "doubao-seedream-5-5-261028"
+  },
+  {
+    "id": "portrait-zheng2",
+    "name": "陆云舟立绘",
+    "kind": "portrait",
+    "file": "portrait-zheng2.png",
+    "origin": "builtin",
+    "prompt": "冷静锐利的年轻男性辩手，黑发背头，细框眼镜，灰色马甲配白衬衫，双手交叠，眼神犀利。扁平厚涂插画，微Q版约三头身，半身像，正面偏四分之三角度，柔和描边，高饱和但低对比的暖色系配色，竖版构图，人物完整不裁切，纯透明背景，无文字，无边框。",
+    "model": "doubao-seedream-5-5-261028"
+  },
+  {
+    "id": "portrait-zheng3",
+    "name": "苏淑宁立绘",
+    "kind": "portrait",
+    "file": "portrait-zheng3.png",
+    "origin": "builtin",
+    "prompt": "温和亲切的年轻女性辩手，低马尾，米色针织开衫，怀抱笔记本，笑容绵里藏针。扁平厚涂插画，微Q版约三头身，半身像，正面偏四分之三角度，柔和描边，高饱和但低对比的暖色系配色，竖版构图，人物完整不裁切，纯透明背景，无文字，无边框。",
+    "model": "doubao-seedream-5-5-261028"
+  },
+  {
+    "id": "portrait-zheng4",
+    "name": "顾君燮立绘",
+    "kind": "portrait",
+    "file": "portrait-zheng4.png",
+    "origin": "builtin",
+    "prompt": "儒雅大气的男性辩手，微卷短发，深绿色领结，西装革履，手边一摞书，气度沉稳。扁平厚涂插画，微Q版约三头身，半身像，正面偏四分之三角度，柔和描边，高饱和但低对比的暖色系配色，竖版构图，人物完整不裁切，纯透明背景，无文字，无边框。",
+    "model": "doubao-seedream-5-5-261028"
+  },
+  {
+    "id": "portrait-fan1",
+    "name": "江暖立绘",
+    "kind": "portrait",
+    "file": "portrait-fan1.png",
+    "origin": "builtin",
+    "prompt": "亲切明朗的年轻女性辩手，高马尾，暖橙色西装，胸前别着圆形徽章，笑容明亮。扁平厚涂插画，微Q版约三头身，半身像，正面偏四分之三角度，柔和描边，高饱和但低对比的暖色系配色，竖版构图，人物完整不裁切，纯透明背景，无文字，无边框。",
+    "model": "doubao-seedream-5-5-261028"
+  },
+  {
+    "id": "portrait-fan2",
+    "name": "程阳立绘",
+    "kind": "portrait",
+    "file": "portrait-fan2.png",
+    "origin": "builtin",
+    "prompt": "阳光张扬的年轻男性辩手，短寸头，红白配色棒球夹克，手拿数据卡片，气势十足。扁平厚涂插画，微Q版约三头身，半身像，正面偏四分之三角度，柔和描边，高饱和但低对比的暖色系配色，竖版构图，人物完整不裁切，纯透明背景，无文字，无边框。",
+    "model": "doubao-seedream-5-5-261028"
+  },
+  {
+    "id": "portrait-fan3",
+    "name": "唐小俏立绘",
+    "kind": "portrait",
+    "file": "portrait-fan3.png",
+    "origin": "builtin",
+    "prompt": "俏皮机敏的年轻女性辩手，双丸子头，酒红色短外套，一手比出提问手势，表情灵动。扁平厚涂插画，微Q版约三头身，半身像，正面偏四分之三角度，柔和描边，高饱和但低对比的暖色系配色，竖版构图，人物完整不裁切，纯透明背景，无文字，无边框。",
+    "model": "doubao-seedream-5-5-261028"
+  },
+  {
+    "id": "portrait-fan4",
+    "name": "白逸辰立绘",
+    "kind": "portrait",
+    "file": "portrait-fan4.png",
+    "origin": "builtin",
+    "prompt": "从容儒雅的男性辩手，中分黑发，藏青色长风衣，手持折扇，姿态收放自如。扁平厚涂插画，微Q版约三头身，半身像，正面偏四分之三角度，柔和描边，高饱和但低对比的暖色系配色，竖版构图，人物完整不裁切，纯透明背景，无文字，无边框。",
+    "model": "doubao-seedream-5-5-261028"
+  },
+  {
+    "id": "background-room",
+    "name": "辩论室背景",
+    "kind": "background",
+    "file": "room-background.png",
+    "origin": "builtin",
+    "prompt": "大学辩论礼堂的舞台场景，横向16比9构图，两张深木质长辩论桌相对摆放，桌上各有名牌与水杯，背景是虚化的观众席阶梯座椅，暖色舞台灯光，米色与暖棕主色调，画面中部留出空地，扁平厚涂插画风格，柔和光影，无人物，无文字",
+    "model": "doubao-seedream-5-5-261028"
+  }
+]
