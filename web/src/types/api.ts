@@ -271,16 +271,19 @@ export interface RoomEvent {
   ts: number
 }
 
-/** 确认卡片（裁决 / 保存预设 / 结束 / 删除，计划 9） */
+/** 确认卡片（裁决 / 保存预设 / 结束 / 删除 / 通用工具调用，计划 9、10） */
 export interface VerdictPending {
   id: string
-  kind: 'verdict' | 'preset_save' | 'end_game' | 'delete_game'
+  kind: 'verdict' | 'preset_save' | 'end_game' | 'delete_game' | 'tool_call'
   payload: {
     winner?: string
     reason?: string
     preset?: { id: string; name: string }
     gameId?: string
     name?: string
+    tool?: string
+    args?: Record<string, unknown>
+    summary?: string
   }
   summary?: string
 }
@@ -312,6 +315,21 @@ export interface RoomSnapshot {
   factions?: Array<{ id: string; name: string }>
   gameName?: string
   presetName?: string
+  backgroundId?: string
+  castMaterials?: Record<string, string>
+  directives?: DirectiveItem[]
+}
+
+/** 编排指示（阶段 10） */
+export interface DirectiveItem {
+  id: string
+  gameId: string
+  text: string
+  target: string
+  expiryKind: 'actions' | 'stage' | 'event' | 'manual'
+  expiryValue?: string
+  remaining: number
+  status: string
 }
 
 export interface RoomStatistics {

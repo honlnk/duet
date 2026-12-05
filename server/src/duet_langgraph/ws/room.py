@@ -27,6 +27,7 @@ from ..engine.core import EngineError, GameEngine, GameEvent, truncate_to_quota
 from ..memory.store import MemoryStore
 from ..store import games as game_store
 from ..store import library as library_store
+from ..store import materials as material_store
 from ..store import providers as provider_store
 
 logger = logging.getLogger(__name__)
@@ -332,6 +333,10 @@ class RoomSession:
         self.asr_finish_task: asyncio.Task[None] | None = None
         # 指挥家（计划 9）：同一时刻只处理一条指令
         self.conductor_busy = False
+        # 舞台背景（计划 10）：素材 id，随快照下发给前端
+        self.background_id = "background-room"
+        # 编排指示（计划 10）：行动计数锚点（首次读取时初始化，避免重启后重复扣减）
+        self.directive_marker: int | None = None
         # 断线计时
         self.disconnect_timer: asyncio.TimerHandle | None = None
         # 运行锁：流水线推进互斥
@@ -355,6 +360,10 @@ class RoomSession:
 
     def persist(self, new_events: list[GameEvent] | None = None) -> None:
         snap = self.engine.snapshot()
+        snap_dict = _snapshot_to_dict(snap)
+        # 房间级状态随快照一起持久化（阶段 10：背景由指挥家生图后应用）
+        snap_dict["backgroundId"] = self.background_id
+        snap_dict["topic"] = self.topic
         game_store.save_game(
             game_id=self.game_id,
             name=self.rules_game_name(),
@@ -367,7 +376,7 @@ class RoomSession:
             winner=self.engine.winner,
             ended_reason=self.engine.ended_reason,
             rules_json=self.rules_json,
-            snapshot_json=json.dumps(_snapshot_to_dict(snap), ensure_ascii=False),
+            snapshot_json=json.dumps(snap_dict, ensure_ascii=False),
         )
         if new_events:
             game_store.save_events(self.game_id, [e.to_dict() for e in new_events])
@@ -449,6 +458,10 @@ class RoomHub:
         session.topic = str(preset.get("topic", ""))
         session.rules_json = json.dumps(preset["rulesPackage"], ensure_ascii=False)
         session.cast_voices = _load_cast_voices(preset)
+        scene = preset.get("scene") or {}
+        background = str(scene.get("backgroundId") or "")
+        if background and material_store.get_material(background):
+            session.background_id = background
         _attach_hub(self, session)
         self.sessions[game_id] = session
         session.persist()
@@ -506,6 +519,10 @@ class RoomHub:
         session.preset_name = row["preset"]
         session.rules_json = row["rules_json"]
         session.cast_voices = _load_cast_voices_by_name(row["preset"])
+        background = str(snap_dict.get("backgroundId") or "")
+        has_background = bool(background and material_store.get_material(background))
+        session.background_id = background if has_background else "background-room"
+        session.topic = str(snap_dict.get("topic") or "")
         _attach_hub(self, session)
         self.sessions[game_id] = session
         return session
@@ -640,6 +657,7 @@ def build_brief(session: RoomSession, role_id: str) -> speaker.RoleBrief:
         stage_task=_stage_task(engine),
         allowed_chars=engine.allowed_chars_for(role_id),
         quota_left_sec=engine.quota_left(role_id),
+        orchestrations=directive_texts_for(session, role_id),
     )
 
 
@@ -729,7 +747,57 @@ def _arm_disconnect_timer(session: RoomSession, hub: RoomHub) -> None:
     session.disconnect_timer = loop.call_later(VIEWER_LOST_TIMEOUT_S, _pause)
 
 
+# ----------------------------- 编排指示（计划 10） -----------------------------
+
+
+def _tick_directives(session: RoomSession) -> None:
+    """按行动/阶段/事件结算编排指示（惰性结算，读取前调用）。"""
+    engine = session.engine
+    active = game_store.list_directives(session.game_id)
+    if not active:
+        session.directive_marker = None
+        return
+    total_speeches = sum(1 for e in engine.events if e.type == "speech")
+    marker = session.directive_marker
+    session.directive_marker = total_speeches
+    delta = 0 if marker is None else max(0, total_speeches - marker)
+    stage_id = engine.stage().id if engine.stage() else ""
+    for d in active:
+        if engine.status == "ended":
+            game_store.update_directive(d["id"], status="expired")
+            continue
+        kind = d["expiryKind"]
+        if kind == "actions" and delta:
+            remaining = d["remaining"] - delta
+            if remaining <= 0:
+                game_store.update_directive(d["id"], remaining=0, status="expired")
+            else:
+                game_store.update_directive(d["id"], remaining=remaining)
+        elif kind == "stage" and stage_id != d["expiryValue"]:
+            game_store.update_directive(d["id"], status="expired")
+        elif kind == "event":
+            seq = d.get("createdSeq") or 0
+            if any(e.type == d["expiryValue"] and e.seq > seq for e in engine.events):
+                game_store.update_directive(d["id"], status="expired")
+
+
+def directive_texts_for(session: RoomSession, role_id: str) -> list[str]:
+    """某角色当前生效的编排指示（只注入生成上下文，不写长期记忆）。"""
+    _tick_directives(session)
+    role = session.engine.role(role_id)
+    out: list[str] = []
+    for d in game_store.list_directives(session.game_id):
+        target = d["target"]
+        if target == "all" or target == role_id:
+            out.append(d["text"])
+        elif target.startswith("faction:") and role is not None:
+            if target.split(":", 1)[1] == role.faction:
+                out.append(d["text"])
+    return out
+
+
 def _snapshot_payload(session: RoomSession) -> dict[str, Any]:
+    _tick_directives(session)
     engine = session.engine
     displaying = None
     if session.displaying:
@@ -790,6 +858,13 @@ def _snapshot_payload(session: RoomSession) -> dict[str, Any]:
         "factions": [{"id": f.id, "name": f.name} for f in engine.rules.factions],
         "gameName": engine.rules.game.name,
         "presetName": session.preset_name,
+        "backgroundId": session.background_id,
+        "castMaterials": {
+            str(c.get("slot")): str(c.get("materialId") or "")
+            for c in library_store.list_characters()
+            if c.get("slot")
+        },
+        "directives": game_store.list_directives(session.game_id),
     }
 
 
@@ -1174,12 +1249,19 @@ async def _conductor_emit(session: RoomSession, message: dict[str, Any]) -> None
         await target.broadcast({**message, "gameId": target.game_id})
 
 
+def _brief(value: Any, limit: int = 160) -> str:
+    """工作记录单行摘要（完整结果仍回灌给模型/持久化）。"""
+    s = " ".join(str(value or "").split())
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
 async def _cmd_resolve_pending(session: RoomSession, message: dict[str, Any]) -> None:
-    """确认卡片回复：按卡片种类分派（裁决 / 保存预设 / 结束 / 删除，计划 9.4）。"""
+    """确认卡片回复：裁决 / 工具调用（阶段 10 统一）/ 旧卡片兼容。"""
     from .conductor_tools import (
         PENDING_DELETE_GAME,
         PENDING_END_GAME,
         PENDING_PRESET_SAVE,
+        PENDING_TOOL_CALL,
         PENDING_VERDICT,
     )
 
@@ -1196,7 +1278,37 @@ async def _cmd_resolve_pending(session: RoomSession, message: dict[str, Any]) ->
         game_store.append_conductor_chat("tool", line)
         await _conductor_emit(session, {"type": "conductor_event", "kind": "work", "text": line})
 
-    if kind == PENDING_VERDICT:
+    if kind == PENDING_TOOL_CALL:
+        # 计划 6.4：同意后按卡片里记录的原始调用（工具名 + 参数原样）直接执行，
+        # 不经过模型重发；不同意则记录意见、不执行。
+        tool_name = str(payload.get("tool") or "")
+        args_raw = payload.get("args") or {}
+        summary = str(payload.get("summary") or tool_name)
+        if not approved:
+            suffix = f"（意见：{note}）" if note else ""
+            await work(f"⚠️ 用户不同意执行「{summary}」，未执行{suffix}")
+            # 意见回到指挥家下一轮上下文（计划 6.4）
+            game_store.append_conductor_chat(
+                "user",
+                f"（确认卡片）我不同意「{summary}」。" + (f"意见：{note}" if note else ""),
+            )
+        elif session.hub is None:
+            await work("⚠️ 房间未就绪，无法执行已确认的操作")
+        else:
+            from .conductor_tools import build_conductor_tools
+
+            tools, _schemas = build_conductor_tools(session, session.hub, authorized=True)
+            tool = tools.get(tool_name)
+            if tool is None:
+                await work(f"⚠️ 未知工具：{tool_name}")
+            else:
+                try:
+                    args_obj = tool.args_schema.model_validate(args_raw)
+                    result = await tool.run(args_obj)
+                    await work(f"✅ 已执行「{summary}」：{_brief(result)}")
+                except Exception as e:  # noqa: BLE001
+                    await work(f"⚠️ 执行「{summary}」失败：{e}")
+    elif kind == PENDING_VERDICT:
         events = engine.resolve_verdict(approved, note)
         session.persist(events)
         await session.broadcast_events(events)
@@ -1266,9 +1378,19 @@ CONDUCTOR_SYSTEM_PROMPT = (
     "- 创建对局：create_game（现有预设）或 create_game_from_rules（自定义规则包）"
     "——都会生成「待开始」对局并切换为当前对局。\n"
     "- 保存预设必须调用 save_preset，它会生成确认卡片，用户同意才入库。\n"
-    "- 开始/暂停/继续直接执行；结束对局、删除对局必须走确认卡片"
-    "（end_game / delete_game），且只有用户明确要求时才调用。\n"
-    "- 再来一局用 rematch；切换对局用 switch_game（原进行中的对局会自动暂停）。\n"
+    "- 主持发言用 host_speech：公开或定向给某个角色；发言进入角色记忆。"
+    "编排指示用 set_directive：只影响角色后续发言，不进入长期记忆；"
+    "撤销用 clear_directive。两者不要混用。\n"
+    "- 编排序可按时效结束：actions（若干次行动）/ stage（到本阶段结束）/ "
+    "event（到指定事件）/ manual（手动撤销）。\n"
+    "- 生图：generate_character_portrait（角色立绘，透明背景）/ "
+    "generate_background（小屋背景并应用）；只在用户要求时调用。\n"
+    "- 写入类工具必须传 basis：用户明确要求时填 user，你自行提出时填 conductor。"
+    "系统按权限级别执行：直接执行，或先生成确认卡片；你无法绕过。\n"
+    "- 开始/暂停/继续直接执行；结束进行中的对局、删除对局须用户要求；"
+    "再来一局用 rematch；切换对局用 switch_game（原进行中的对局会自动暂停）。\n"
+    "- 查询服务用 list_services（不含密钥）、音色用 list_voices；"
+    "任何工具都不会返回密钥，也不要向用户索要密钥。\n"
     "- 工具返回的是真实执行结果：如实向用户汇报成功或失败原因，不要编造。\n\n"
     "回复要求：口语化、简短（一到三句），不要贴大段 JSON，不要输出任何密钥或内部配置。"
 )
@@ -1387,17 +1509,11 @@ async def _run_conductor_agent(session: RoomSession, text: str) -> None:
 
     def on_event(event: dict[str, Any]) -> None:
         kind = event.get("type")
-
-        def brief(value: Any, limit: int = 160) -> str:
-            """工作记录单行摘要：真实结果截断展示（完整结果仍回灌给模型）。"""
-            s = " ".join(str(value or "").split())
-            return s if len(s) <= limit else s[:limit] + "…"
-
         if kind == "tool_call":
-            _append_work(f"🔧 调用 {event['name']}：{brief(event.get('summary'))}")
+            _append_work(f"🔧 调用 {event['name']}：{_brief(event.get('summary'))}")
         elif kind == "tool_result":
             mark = "✅" if event.get("ok") else "⚠️"
-            _append_work(f"{mark} {event['name']}：{brief(event.get('summary'))}")
+            _append_work(f"{mark} {event['name']}：{_brief(event.get('summary'))}")
 
     final_messages: list[Any] = []
     try:

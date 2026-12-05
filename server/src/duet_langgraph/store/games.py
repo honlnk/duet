@@ -11,6 +11,7 @@ import logging
 import sqlite3
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -64,8 +65,21 @@ CREATE TABLE IF NOT EXISTS conductor_chats (
     content TEXT NOT NULL,
     ts INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS directives (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    target TEXT NOT NULL,
+    expiry_kind TEXT NOT NULL,
+    expiry_value TEXT NOT NULL DEFAULT '',
+    remaining INTEGER NOT NULL DEFAULT 0,
+    created_seq INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_events_game ON events (game_id, seq);
 CREATE INDEX IF NOT EXISTS idx_pendings_game ON pendings (game_id, status);
+CREATE INDEX IF NOT EXISTS idx_directives_game ON directives (game_id, status);
 """
 
 
@@ -371,3 +385,116 @@ def load_conductor_chats(game_id: str | None = None, limit: int = 100) -> list[d
             (limit,),
         ).fetchall()
     return [{"role": r["role"], "content": r["content"], "ts": r["ts"]} for r in reversed(rows)]
+
+
+# ----------------------------- 编排指示（阶段 10） -----------------------------
+
+
+def save_directive(
+    *,
+    game_id: str,
+    text: str,
+    target: str,
+    expiry_kind: str,
+    expiry_value: str = "",
+    remaining: int = 0,
+    created_seq: int = 0,
+) -> dict[str, Any]:
+    """新增一条编排指示（status=active），返回记录。"""
+    directive_id = f"dir-{uuid.uuid4().hex[:10]}"
+    conn = _get_conn()
+    with _lock:
+        conn.execute(
+            "INSERT INTO directives (id, game_id, text, target, expiry_kind, expiry_value,"
+            " remaining, created_seq, status, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)",
+            (
+                directive_id,
+                game_id,
+                text,
+                target,
+                expiry_kind,
+                expiry_value,
+                remaining,
+                created_seq,
+                _now(),
+            ),
+        )
+        conn.commit()
+    return {
+        "id": directive_id,
+        "gameId": game_id,
+        "text": text,
+        "target": target,
+        "expiryKind": expiry_kind,
+        "expiryValue": expiry_value,
+        "remaining": remaining,
+        "status": "active",
+    }
+
+
+def list_directives(game_id: str, status: str | None = "active") -> list[dict[str, Any]]:
+    conn = _get_conn()
+    if status is None:
+        rows = conn.execute(
+            "SELECT * FROM directives WHERE game_id = ? ORDER BY created_at", (game_id,)
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM directives WHERE game_id = ? AND status = ? ORDER BY created_at",
+            (game_id, status),
+        ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "gameId": r["game_id"],
+            "text": r["text"],
+            "target": r["target"],
+            "expiryKind": r["expiry_kind"],
+            "expiryValue": r["expiry_value"],
+            "remaining": r["remaining"],
+            "createdSeq": r["created_seq"],
+            "status": r["status"],
+            "createdAt": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
+def update_directive(
+    directive_id: str, *, remaining: int | None = None, status: str | None = None
+) -> None:
+    conn = _get_conn()
+    sets: list[str] = []
+    args: list[Any] = []
+    if remaining is not None:
+        sets.append("remaining = ?")
+        args.append(remaining)
+    if status is not None:
+        sets.append("status = ?")
+        args.append(status)
+    if not sets:
+        return
+    args.append(directive_id)
+    with _lock:
+        conn.execute(f"UPDATE directives SET {', '.join(sets)} WHERE id = ?", args)
+        conn.commit()
+
+
+def revoke_directive(directive_id: str) -> dict[str, Any] | None:
+    """手动撤销：返回原记录（不存在或已非 active 则 None）。"""
+    conn = _get_conn()
+    row = conn.execute(
+        "SELECT * FROM directives WHERE id = ? AND status = 'active'", (directive_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    update_directive(directive_id, status="revoked")
+    return {
+        "id": row["id"],
+        "gameId": row["game_id"],
+        "text": row["text"],
+        "target": row["target"],
+        "expiryKind": row["expiry_kind"],
+        "remaining": row["remaining"],
+    }

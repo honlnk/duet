@@ -362,6 +362,30 @@ class GameEngine:
         self.host_kind = None
         return events
 
+    def host_speech(self, text: str, *, directed_to: str | None = None) -> GameEvent:
+        """主持发言（阶段 10，不切换阶段）。
+
+        - directed_to 为空：公开，进入全体角色记忆；
+        - directed_to 指定角色：只进该角色记忆（visibility=role:x）。
+        """
+        if self.status not in ("running", "paused"):
+            raise EngineError(f"对局不在进行中或暂停中（当前 {self.status}）")
+        content = text.strip()
+        if not content:
+            raise EngineError("主持发言不能为空")
+        visibility = "public"
+        if directed_to:
+            role = self.role(directed_to)
+            if role is None:
+                raise EngineError(f"角色不存在：{directed_to}")
+            visibility = f"role:{role.id}"
+        return self._emit(
+            "host_message",
+            "conductor",
+            visibility,
+            {"text": content, "kind": "ad_hoc", "directed": bool(directed_to)},
+        )
+
     def _enter_stage(self, index: int, events: list[GameEvent]) -> None:
         self.stage_index = index
         self.completed_actions = 0

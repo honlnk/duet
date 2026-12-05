@@ -10,7 +10,13 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { buildRoomWsUrl } from '@/services/api'
-import type { RoomEvent, RoomSnapshot, RoomStatistics, VerdictPending } from '@/types/api'
+import type {
+  DirectiveItem,
+  RoomEvent,
+  RoomSnapshot,
+  RoomStatistics,
+  VerdictPending,
+} from '@/types/api'
 
 const CHARS_PER_SEC = 4.5 // 语速揭示：约 270 字/分（文字版节奏）
 
@@ -59,6 +65,11 @@ export const useRoomStore = defineStore('room', () => {
   const topic = ref('')
   const gameName = ref('')
   const presetName = ref('')
+  /** 舞台背景与角色素材（阶段 10：指挥家生图后随快照更新） */
+  const backgroundId = ref('background-room')
+  const castMaterials = ref<Record<string, string>>({})
+  /** 编排指示（阶段 10，只注入角色上下文） */
+  const directives = ref<DirectiveItem[]>([])
 
   /** 主持气泡：保留到被下一条替换 */
   const hostBubble = ref('')
@@ -210,6 +221,9 @@ export const useRoomStore = defineStore('room', () => {
     topic.value = snap.topic ?? ''
     gameName.value = snap.gameName ?? ''
     presetName.value = snap.presetName ?? ''
+    backgroundId.value = snap.backgroundId || 'background-room'
+    castMaterials.value = snap.castMaterials ?? {}
+    directives.value = snap.directives ?? []
     if (snap.events) {
       events.value = [...snap.events]
     }
@@ -417,6 +431,9 @@ export const useRoomStore = defineStore('room', () => {
     topic,
     gameName,
     presetName,
+    backgroundId,
+    castMaterials,
+    directives,
     hostBubble,
     display,
     audioQueue,

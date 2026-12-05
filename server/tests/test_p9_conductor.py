@@ -211,24 +211,30 @@ def test_save_preset_confirm_card(conductor_client, monkeypatch):
         # 同意 → 入库
         _chat(ws, "帮我保存预设")
         reply, works, _, pendings = _read_until_reply(ws)
-        pending = next(p for p in pendings if p["kind"] == "preset_save")
-        preset_id = pending["payload"]["preset"]["id"]
+        pending = next(
+            p
+            for p in pendings
+            if p["kind"] == "tool_call" and p["payload"].get("tool") == "save_preset"
+        )
         ws.send_text(
             json.dumps({"type": "resolve_pending", "pendingId": pending["id"], "approved": True})
         )
-        _read_until_work(ws, "预设已保存")
-        assert library_store.get_preset(preset_id) is not None
+        _read_until_work(ws, "玩法预设已保存")
+        assert any(p["name"] == "我的玩法" for p in library_store.list_presets())
 
         # 不同意 → 不入库
         _chat(ws, "请再帮我保存预设一次")
         reply, works, _, pendings2 = _read_until_reply(ws)
-        pending2 = next(p for p in pendings2 if p["kind"] == "preset_save")
-        preset_id2 = pending2["payload"]["preset"]["id"]
+        pending2 = next(
+            p
+            for p in pendings2
+            if p["kind"] == "tool_call" and p["payload"].get("tool") == "save_preset"
+        )
         ws.send_text(
             json.dumps({"type": "resolve_pending", "pendingId": pending2["id"], "approved": False})
         )
-        _read_until_work(ws, "不同意保存")
-        assert library_store.get_preset(preset_id2) is None
+        _read_until_work(ws, "用户不同意执行")
+        assert len([p for p in library_store.list_presets() if p["name"] == "我的玩法"]) == 1
 
 
 def test_start_pause_resume_end_delete(conductor_client, monkeypatch):
@@ -261,16 +267,24 @@ def test_start_pause_resume_end_delete(conductor_client, monkeypatch):
 
         _chat(ws, "结束这局")
         _, _, _, pendings = _read_until_reply(ws)
-        pending = next(p for p in pendings if p["kind"] == "end_game")
+        pending = next(
+            p
+            for p in pendings
+            if p["kind"] == "tool_call" and p["payload"].get("tool") == "end_game"
+        )
         ws.send_text(
             json.dumps({"type": "resolve_pending", "pendingId": pending["id"], "approved": True})
         )
-        _read_until_work(ws, "已按用户要求结束")
+        _read_until_work(ws, "对局已结束")
         assert _session(game_id).engine.status == "ended"
 
         _chat(ws, "删除这局")
         _, _, _, pendings2 = _read_until_reply(ws)
-        pending2 = next(p for p in pendings2 if p["kind"] == "delete_game")
+        pending2 = next(
+            p
+            for p in pendings2
+            if p["kind"] == "tool_call" and p["payload"].get("tool") == "delete_game"
+        )
         ws.send_text(
             json.dumps({"type": "resolve_pending", "pendingId": pending2["id"], "approved": True})
         )

@@ -37,6 +37,10 @@ const portraitBySlot = computed(() => {
   for (const preset of libraryCharacters.value) {
     map[preset.slot] = materialUrl(preset.materialId)
   }
+  // 快照里的素材映射优先（阶段 10：指挥家生图后无需刷新角色库）
+  for (const [slot, materialId] of Object.entries(room.castMaterials)) {
+    if (materialId) map[slot] = materialUrl(materialId)
+  }
   return map
 })
 
@@ -507,6 +511,19 @@ const pauseReasonText = computed(() => {
 const factionName = (id: string) =>
   room.factions.find((f) => f.id === id)?.name ?? id
 
+// 编排指示时效文案（阶段 10）
+const directiveTarget = (target: string) => {
+  if (target === 'all') return '全体'
+  if (target.startsWith('faction:')) return `阵营 ${factionName(target.split(':', 2)[1] ?? '')}`
+  return room.roles.find((r) => r.id === target)?.name ?? target
+}
+const directiveExpiry = (d: { expiryKind: string; remaining: number }) => {
+  if (d.expiryKind === 'actions') return `剩 ${d.remaining} 次行动`
+  if (d.expiryKind === 'stage') return '到本阶段结束'
+  if (d.expiryKind === 'event') return '到指定事件'
+  return '手动撤销'
+}
+
 // 抽屉展示：历史消息 + 实时流（同一会话内不重复回填）
 const conductorDisplay = computed(() => {
   const history = conductorMessages.value.map((m) => ({
@@ -542,7 +559,7 @@ const pendingTitle = computed(() => {
     <div
       v-if="hasCurrentGame"
       class="absolute inset-0 bg-cover bg-center opacity-90"
-      :style="{ backgroundImage: `url(${materialUrl('background-room')})` }"
+      :style="{ backgroundImage: `url(${materialUrl(room.backgroundId || 'background-room')})` }"
     />
     <div v-else class="absolute inset-0 bg-bg" />
 
@@ -634,7 +651,7 @@ const pendingTitle = computed(() => {
         <div
           v-for="role in proRoles"
           :key="role.id"
-          class="flex cursor-pointer items-center gap-2"
+          class="relative flex cursor-pointer items-center gap-2"
           title="双击接管"
           @dblclick="takeoverRole(role.id)"
         >
@@ -658,7 +675,7 @@ const pendingTitle = computed(() => {
           </div>
           <div
             v-if="displayRoleId === role.id"
-            class="ml-1 max-w-[26rem] flex-1 rounded-xl border border-border-subtle bg-white/95 p-2.5 text-sm leading-relaxed text-text-main shadow-md"
+            class="absolute left-[7.5rem] top-1/2 z-10 w-[22rem] max-w-[40vw] -translate-y-1/2 rounded-xl border border-border-subtle bg-white/95 p-2.5 text-sm leading-relaxed text-text-main shadow-md"
           >
             {{ revealedText || '…' }}
           </div>
@@ -672,6 +689,14 @@ const pendingTitle = computed(() => {
           class="max-w-lg rounded-xl bg-white/90 px-4 py-2 text-center text-sm text-text-main shadow"
         >
           辩题：{{ room.topic }}
+        </div>
+        <!-- 生效中的编排指示（阶段 10） -->
+        <div
+          v-for="d in room.directives"
+          :key="d.id"
+          class="max-w-lg rounded-lg bg-amber-50/95 px-3 py-1 text-center text-xs text-amber-900 shadow"
+        >
+          编排（{{ directiveTarget(d.target) }} · {{ directiveExpiry(d) }}）：{{ d.text }}
         </div>
         <div
           v-if="room.status === 'paused'"
@@ -695,7 +720,7 @@ const pendingTitle = computed(() => {
         <div
           v-for="role in conRoles"
           :key="role.id"
-          class="flex cursor-pointer flex-row-reverse items-center gap-2"
+          class="relative flex cursor-pointer flex-row-reverse items-center gap-2"
           title="双击接管"
           @dblclick="takeoverRole(role.id)"
         >
@@ -719,7 +744,7 @@ const pendingTitle = computed(() => {
           </div>
           <div
             v-if="displayRoleId === role.id"
-            class="mr-1 max-w-[26rem] flex-1 rounded-xl border border-border-subtle bg-white/95 p-2.5 text-sm leading-relaxed text-text-main shadow-md"
+            class="absolute right-[7.5rem] top-1/2 z-10 w-[22rem] max-w-[40vw] -translate-y-1/2 rounded-xl border border-border-subtle bg-white/95 p-2.5 text-sm leading-relaxed text-text-main shadow-md"
           >
             {{ revealedText || '…' }}
           </div>

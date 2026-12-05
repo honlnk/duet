@@ -189,12 +189,15 @@ async def tool_step(state: AgentState) -> dict[str, Any]:
             new_messages.append(ToolMessage(content=text, tool_call_id=call_id, name=name))
             continue
 
+        # 工作记录摘要优先走工具的 describe（写入类附调用依据，计划 6.4）
+        describe = getattr(tool, "describe", None)
+        summary = describe(args) if callable(describe) else tool.summarize(args)
         _emit(
             {
                 "type": "tool_call",
                 "name": name,
                 "args": raw_args,
-                "summary": tool.summarize(args),
+                "summary": summary,
             }
         )
         try:
