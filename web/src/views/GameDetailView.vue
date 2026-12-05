@@ -42,6 +42,25 @@ const STATUS_TEXT: Record<string, string> = {
   ended: '已结束',
 }
 
+/** 事件载荷里的内部原因代号 → 中文（未知代号原样显示）。 */
+const PAUSE_REASON_TEXT: Record<string, string> = {
+  user: '用户手动暂停',
+  error: '生成出错',
+  viewer_lost: '观看端断开',
+  server_restart: '服务重启',
+}
+
+const ERROR_WHERE_TEXT: Record<string, string> = {
+  hosting: '主持回合',
+  completion: '阶段完成判定',
+  tts: '语音合成',
+}
+
+const END_REASON_TEXT: Record<string, string> = {
+  user_request: '用户结束',
+  verdict_declared: '裁决已宣布',
+}
+
 const factionName = (id: string) => factions.value.find((f) => f.id === id)?.name ?? id
 const roleName = (id: string) => roles.value.find((r) => r.id === id)?.name ?? id
 const statusText = computed(() => STATUS_TEXT[String(detail.value?.status ?? '')] ?? detail.value?.status)
@@ -97,17 +116,45 @@ function eventLine(e: RoomEvent): { time: string; text: string; tone: string } {
     case 'speech':
       return { time, text: `${p.roleName ?? roleName(e.source)}：${p.text ?? ''}`, tone }
     case 'next_assigned':
-      return { time, text: `指定下一位发言者：${roleName(String(p.roleId ?? ''))}`, tone: 'text-text-dim' }
+      return { time, text: `指定下一位发言者：${roleName(String(p.next ?? ''))}`, tone: 'text-text-dim' }
     case 'quota_reminder':
-      return { time, text: `额度提醒：${roleName(String(p.roleId ?? ''))} 剩余不足 ${p.leftSec ?? ''} 秒`, tone: 'text-amber-700' }
+      return { time, text: `额度提醒：${roleName(String(p.role ?? ''))} 剩余不足 ${p.leftSec ?? ''} 秒`, tone: 'text-amber-700' }
+    case 'speech_skipped': {
+      const reason = p.reason === 'quota_below_min' ? '剩余额度不足' : String(p.reason ?? '')
+      return {
+        time,
+        text: `跳过发言：${roleName(e.source)}${reason ? `（${reason}）` : ''}`,
+        tone: 'text-amber-700',
+      }
+    }
+    case 'error': {
+      const where = String(p.where ?? '')
+      const whereText = ERROR_WHERE_TEXT[where] ?? where
+      return {
+        time,
+        text: `错误${whereText ? `（${whereText}）` : ''}：${p.detail ?? '未知错误'}`,
+        tone: 'text-danger',
+      }
+    }
+    case 'result_declared': {
+      const winner = String(p.winner ?? '')
+      return {
+        time,
+        text: winner ? `宣布结果：${factionName(winner)} 获胜` : '宣布比赛结果',
+        tone: 'text-accent',
+      }
+    }
     case 'verdict_proposed':
       return { time, text: `裁决提案：${factionName(String(p.winner ?? ''))}（${p.reason ?? ''}）`, tone }
     case 'verdict_confirmed':
       return { time, text: `裁决确认：${factionName(String(p.winner ?? ''))}`, tone }
     case 'verdict_rejected':
       return { time, text: `裁决被否决${p.note ? `：${p.note}` : ''}`, tone: 'text-amber-700' }
-    case 'game_ended':
-      return { time, text: `比赛结束（${p.reason ?? '正常结束'}）`, tone: 'text-text-dim' }
+    case 'game_ended': {
+      const reason = String(p.reason ?? '')
+      const reasonText = END_REASON_TEXT[reason] ?? (reason || '正常结束')
+      return { time, text: `比赛结束（${reasonText}）`, tone: 'text-text-dim' }
+    }
     case 'takeover':
       return {
         time,
@@ -119,9 +166,16 @@ function eventLine(e: RoomEvent): { time: string; text: string; tone: string } {
       }
     case 'release':
       return { time, text: `${roleName(String(p.role ?? ''))} 交还 AI`, tone: 'text-text-dim' }
-    case 'paused':
-      return { time, text: `对局暂停（${p.reason ?? ''}）`, tone: 'text-text-dim' }
-    case 'resumed':
+    case 'game_paused': {
+      const reason = String(p.reason ?? '')
+      const reasonText = PAUSE_REASON_TEXT[reason] ?? reason
+      return {
+        time,
+        text: `对局暂停${reasonText ? `：${reasonText}` : ''}`,
+        tone: 'text-text-dim',
+      }
+    }
+    case 'game_resumed':
       return { time, text: '对局恢复', tone: 'text-text-dim' }
     default:
       return { time, text: e.type, tone: 'text-text-dim' }

@@ -11,6 +11,7 @@ const emit = defineEmits<{ close: []; chosen: [gameId: string] }>()
 const presets = ref<GamePreset[]>([])
 const loading = ref(true)
 const creating = ref('')
+const error = ref('')
 
 onMounted(async () => {
   try {
@@ -22,9 +23,12 @@ onMounted(async () => {
 
 async function choose(presetId: string) {
   creating.value = presetId
+  error.value = ''
   try {
     const res = await createGame(presetId)
     emit('chosen', res.gameId)
+  } catch (e) {
+    error.value = e instanceof Error && e.message.trim() ? e.message : '创建失败，请重试'
   } finally {
     creating.value = ''
   }
@@ -47,6 +51,13 @@ async function choose(presetId: string) {
           </svg>
         </button>
       </div>
+      <p
+        v-if="error"
+        role="alert"
+        class="border-b border-danger/20 bg-danger/10 px-4 py-2 text-xs leading-relaxed text-danger"
+      >
+        {{ error }}
+      </p>
       <div class="flex-1 overflow-y-auto p-3">
         <p v-if="loading" class="px-1 py-6 text-center text-sm text-text-dim">加载中…</p>
         <p v-else-if="!presets.length" class="px-1 py-6 text-center text-sm text-text-dim">游戏库还是空的。</p>
