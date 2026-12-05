@@ -397,7 +397,7 @@ def test_no_keys_reachable(p10_client):
 
 
 def test_image_tools_confirm_and_apply(p10_client, monkeypatch):
-    """生图：指挥家提出先出卡片，同意后才生成入库并应用。"""
+    """生图（F-18）：立绘只更新当前对局阵容、角色库不动；写回角色库走保存角色预设。"""
     calls: list[dict[str, Any]] = []
 
     async def fake_generate(record, prompt, *, size, transparent):
@@ -407,42 +407,56 @@ def test_image_tools_confirm_and_apply(p10_client, monkeypatch):
     monkeypatch.setattr(conductor_tools, "_generate_image", fake_generate)
     char = library_store.list_characters()[0]
     game_id = _create_game(p10_client)
+    session = _session(game_id)
+    original_material = char["materialId"]
     _install_fake_agent(
         monkeypatch,
         {
             "画个形象": [
                 (
                     "generate_character_portrait",
-                    {"characterId": char["id"], "prompt": "舞台灯光下的半身像"},
+                    {"roleId": char["slot"], "prompt": "舞台灯光下的半身像", "basis": "user"},
                 )
             ]
         },
-        reply="需要确认。",
+        reply="已生成。",
     )
     with p10_client.websocket_connect(f"/ws/room/{game_id}") as ws:
         ws.receive_text()
         _chat(ws, "给这个角色画个形象")
         _, _, pendings = _read_until_reply(ws)
-        pending = next(p for p in pendings if p["kind"] == "tool_call")
-        assert calls == []  # 未同意不生成
-        assert not any(
-            m.get("prompt") == "舞台灯光下的半身像" for m in material_store.list_materials()
-        )
-
-        ws.send_text(
-            json.dumps({"type": "resolve_pending", "pendingId": pending["id"], "approved": True})
-        )
-        _read_until_work(ws, "角色形象已生成并应用")
+        # 用户明确要求（basis=user）→ 直接生成，没有确认卡片
+        assert not any(p["kind"] == "tool_call" for p in pendings)
         assert len(calls) == 1 and calls[0]["transparent"] is True
         saved = [
             m for m in material_store.list_materials() if m.get("prompt") == calls[0]["prompt"]
         ]
         assert saved and saved[-1]["kind"] == "portrait"
-        assert library_store.get_character(char["id"])["materialId"] == saved[-1]["id"]
-        snap = room_mod._snapshot_payload(_session(game_id))
-        # F-25：对局阵容建局时固化，生图此时仍只改角色库（F-18 会反转这两个断言：
-        # 生成后阵容更新、角色库不变）
-        assert snap["castMaterials"][char["slot"]] == char["materialId"]
+        # 对局阵容的立绘更新；角色库不变
+        assert session.cast[char["slot"]]["portrait"] == saved[-1]["id"]
+        assert library_store.get_character(char["id"])["materialId"] == original_material
+
+    # 重启后对局仍使用生成的立绘（随阵容持久化）
+    room_mod.hub.sessions.pop(game_id)
+    restored = room_mod.hub.get_session(game_id)
+    assert restored.cast[char["slot"]]["portrait"] == saved[-1]["id"]
+
+    # 再走保存角色预设（总是确认）并同意后，角色库才更新
+    result = _call(
+        restored,
+        "save_character_preset",
+        {"roleId": char["slot"], "basis": "user"},
+    )
+    assert "确认卡片" in result
+    assert library_store.get_character(char["id"])["materialId"] == original_material
+    result2 = _call(
+        restored,
+        "save_character_preset",
+        {"roleId": char["slot"]},
+        authorized=True,
+    )
+    assert "已入库" in result2
+    assert library_store.get_character(char["id"])["materialId"] == saved[-1]["id"]
 
     # 背景：用户明确要求 → 直接生成并应用
     session = _session(game_id)

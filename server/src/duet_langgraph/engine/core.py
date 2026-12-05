@@ -398,20 +398,27 @@ class GameEngine:
             {"text": content, "kind": "ad_hoc", "directed": bool(directed_to)},
         )
 
-    def _enter_stage(self, index: int, events: list[GameEvent]) -> None:
+    def _enter_stage(
+        self,
+        index: int,
+        events: list[GameEvent],
+        *,
+        switch_reason: str = "",
+        skipped: list[str] | None = None,
+    ) -> None:
         self.stage_index = index
         self.completed_actions = 0
         self.cross_n = 0
         self.next_choice = None
+        self.pending_pick = False
+        self.pending_pick_by = None
         st = self.rules.stages[index]
-        events.append(
-            self._emit(
-                "stage_entered",
-                "system",
-                "public",
-                {"stage": st.id, "name": st.name, "index": index},
-            )
-        )
+        payload: dict[str, Any] = {"stage": st.id, "name": st.name, "index": index}
+        if switch_reason:
+            payload["reason"] = switch_reason
+        if skipped:
+            payload["skippedStages"] = skipped
+        events.append(self._emit("stage_entered", "system", "public", payload))
         # 确定首位行动者
         if isinstance(st.action, SequenceAction):
             self.actor_pos = 0
@@ -466,6 +473,62 @@ class GameEngine:
                 {"role": role_id, "leftSec": round(left, 2)},
             )
         )
+
+    # ----------------------------- 指挥家干预（F-19） -----------------------------
+
+    def skip_action(self, reason: str = "") -> list[GameEvent]:
+        """跳过当前行动（F-19）：不扣额度、不算发言，行动权照常流转并评估阶段完成。
+
+        裁决阶段（指挥家当值）不能跳过。
+        """
+        if self.status != "running":
+            raise EngineError(f"对局不在进行中（当前 {self.status}）")
+        if self.waiting_hosting:
+            raise EngineError("正在等待主持回合，没有可跳过的行动")
+        if self.actor is None or self.actor == "conductor":
+            raise EngineError("裁决阶段不能跳过，可以结束对局")
+        events: list[GameEvent] = []
+        events.append(
+            self._emit(
+                "speech_skipped",
+                self.actor,
+                self._stage_visibility(),
+                {"reason": "conductor_skip", "detail": reason},
+            )
+        )
+        self.completed_actions += 1
+        if isinstance(self.stage_action(), FreeAction):
+            self._advance_free(None, events)
+        else:
+            self._advance_sequence(events)
+        self._evaluate_completion(events)
+        return events
+
+    def force_switch_stage(
+        self, target_index: int | None = None, reason: str = ""
+    ) -> list[GameEvent]:
+        """强制切换阶段（F-19）：提前进入下一阶段，或跳到后面的某个阶段；不能回退。
+
+        中间被跳过的阶段记入「进入阶段」事件的载荷（复用事件类型，不新增）。
+        """
+        if self.status != "running":
+            raise EngineError(f"对局不在进行中（当前 {self.status}）")
+        if target_index is None:
+            target_index = self.stage_index + 1
+        if target_index <= self.stage_index:
+            raise EngineError("不能回退到已进行过的阶段")
+        if target_index >= len(self.rules.stages):
+            raise EngineError("没有更多阶段可以切换")
+        skipped = [self.rules.stages[i].id for i in range(self.stage_index + 1, target_index)]
+        label = "跳过阶段" if skipped else "提前切换"
+        detail = f"{label}：{reason}" if reason else label
+        events: list[GameEvent] = []
+        if self.waiting_hosting:
+            # 强制切换绕过主持过渡
+            self.waiting_hosting = False
+            self.host_kind = None
+        self._enter_stage(target_index, events, switch_reason=detail, skipped=skipped)
+        return events
 
     # ----------------------------- 行动权：自由辩论候选 -----------------------------
 
@@ -780,9 +843,16 @@ class GameEngine:
     # ----------------------------- 裁决 -----------------------------
 
     def propose_verdict(self, winner: str, reason: str) -> GameEvent:
-        """指挥家提出裁决（胜方与理由），生成待确认（计划 5.4）。"""
-        if self.status != "running" or self.actor != "conductor":
+        """指挥家提出裁决（胜方与理由），生成待确认（计划 5.4 / F-19）。
+
+        裁决失败暂停后（status=paused 且停在裁决阶段）也允许再次提出。
+        """
+        stage = self.stage()
+        in_verdict = stage is not None and stage.action.kind == "conductor"
+        if not in_verdict or self.actor != "conductor":
             raise EngineError("当前不在裁决阶段，不能提出裁决")
+        if self.status == "ended":
+            raise EngineError(f"对局已结束（当前 {self.status}）")
         faction_ids = {f.id for f in self.rules.factions}
         if winner not in faction_ids and self.role(winner) is None:
             raise EngineError(f"胜方「{winner}」既不是阵营也不是角色")

@@ -185,6 +185,14 @@ def _cast_member_snapshot(
     """把一个角色固化成对局阵容成员（建局时快照，之后不随角色库变化）。"""
     char = character or _builtin_character_for_slot(role_id) or {}
     voices = {str(k): str(v) for k, v in (char.get("voices") or {}).items()}
+    portrait = str(char.get("materialId", "") or "")
+    if temporary:
+        # 临时角色的初始配置（F-17）：音色/立绘留空时取该槽位内置角色，避免全员一个声音
+        builtin = _builtin_character_for_slot(role_id) or {}
+        if not voices:
+            voices = {str(k): str(v) for k, v in (builtin.get("voices") or {}).items()}
+        if not portrait:
+            portrait = str(builtin.get("materialId", "") or "")
     return {
         "roleId": role_id,
         "characterId": str(char.get("id", "") or ""),
@@ -192,7 +200,7 @@ def _cast_member_snapshot(
         "publicDuty": str(char.get("publicDuty", "") or ""),
         "style": str(char.get("style", "") or ""),
         "voices": voices,
-        "portrait": str(char.get("materialId", "") or ""),
+        "portrait": portrait,
         "connectionId": str(char.get("connectionId", "") or ""),
         "temporary": temporary,
     }
@@ -1623,7 +1631,11 @@ async def _trigger_verdict(session: RoomSession) -> None:
         session.persist([event])
         await session.broadcast_events([event])
         await session.broadcast(
-            {"type": "error", "detail": "裁决生成失败，请让指挥家重试", "gameId": session.game_id}
+            {
+                "type": "error",
+                "detail": "裁决生成失败，请让指挥家重新裁决，或直接告诉指挥家你的判断",
+                "gameId": session.game_id,
+            }
         )
         return
     winner, reason = result
@@ -1649,6 +1661,24 @@ async def _trigger_verdict(session: RoomSession) -> None:
             "gameId": session.game_id,
         }
     )
+
+
+async def announce_verdict(session: RoomSession) -> list[GameEvent]:
+    """宣布结果（F-19）：主持宣布 → 对局结束。
+
+    用户点同意后的自动宣布与指挥家「宣布结果」工具共用这一段逻辑。
+    """
+    engine = session.engine
+    winner = (engine.verdict.winner if engine.verdict else "") or ""
+    winner_name = next((f.name for f in engine.rules.factions if f.id == winner), winner)
+    announcement = await run_hosting_turn(session, "verdict_announce") or (
+        f"经过激烈交锋，本场比赛的胜方是：{winner_name}。"
+    )
+    events = engine.declare_result(announcement)
+    session.persist(events)
+    await session.broadcast_events(events)
+    await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+    return events
 
 
 def _conductor_targets(session: RoomSession) -> list[RoomSession]:
@@ -1733,15 +1763,8 @@ async def _cmd_resolve_pending(session: RoomSession, message: dict[str, Any]) ->
         session.persist(events)
         await session.broadcast_events(events)
         if approved:
-            # 同意 → 主持宣布 → 结束（计划 5.4）
-            winner = (engine.verdict.winner if engine.verdict else "") or ""
-            winner_name = next((f.name for f in engine.rules.factions if f.id == winner), winner)
-            announcement = await run_hosting_turn(session, "verdict_announce") or (
-                f"经过激烈交锋，本场比赛的胜方是：{winner_name}。"
-            )
-            events2 = engine.declare_result(announcement)
-            session.persist(events2)
-            await session.broadcast_events(events2)
+            # 同意 → 主持宣布 → 结束（计划 5.4；与 declare_result 工具共用一段逻辑）
+            await announce_verdict(session)
         else:
             # 不同意 → 带意见重新裁决
             await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
@@ -1796,17 +1819,29 @@ CONDUCTOR_SYSTEM_PROMPT = (
     "工作方式（工具使用纪律）：\n"
     "- 用户想创建新玩法/调整规则时：先 read_guide 读指南，再写规则包，"
     "用 validate_rules 校验；有错误按提示修正后重试，未通过校验绝不能创建对局。\n"
-    "- 用户提到现有玩法时：list_presets / get_preset 读取，可在其基础上微调。\n"
-    "- 角色：list_characters 查看；阵容不够时 create_character 新建。\n"
-    "- 创建对局：create_game（现有预设）或 create_game_from_rules（自定义规则包）"
-    "——都会生成「待开始」对局并切换为当前对局。\n"
-    "- 保存预设必须调用 save_preset，它会生成确认卡片，用户同意才入库。\n"
+    "- 用户提到现有玩法时：list_presets / get_preset 读取，可在其基础上微调；"
+    "修改/删除玩法预设用 update_preset / delete_preset（内置预设同样可改可删）。\n"
+    "- 角色：list_characters 查看（含当前对局的临时角色）。"
+    "想给本局加角色用 create_temp_character，它只写入本局阵容、不进角色库；"
+    "要把角色保存进角色库必须走 save_character_preset（总是出确认卡片）；"
+    "修改/删除角色预设用 update_character_preset / delete_character_preset。\n"
+    "- 创建对局：create_game（现有预设）或 create_game_from_rules（自定义规则包，"
+    "可用 tempCharacters 一并带入临时角色）——都会生成「待开始」对局并切换为当前对局。\n"
+    "- 保存玩法预设必须调用 save_preset，它会生成确认卡片，用户同意才入库；"
+    "有当前对局时阵容/背景/辩题取当前对局的。\n"
+    "- 对局干预：生成出错暂停后可用 retry_failed_action 重试；"
+    "跳过某个行动用 skip_current_action；切换阶段用 switch_stage"
+    "（等待主持时直接切，提前或跳转须用户要求，不能回退）。\n"
+    "- 裁决：提出裁决用 propose_verdict（只生成待确认卡片）；"
+    "用户同意后才能用 declare_result 宣布并结束对局。\n"
+    "- 给角色换模型/音色用 set_role_model / set_role_voice：默认只改当前对局，"
+    "写回角色预设会出确认卡片。\n"
     "- 主持发言用 host_speech：公开或定向给某个角色；发言进入角色记忆。"
     "编排指示用 set_directive：只影响角色后续发言，不进入长期记忆；"
     "撤销用 clear_directive。两者不要混用。\n"
     "- 编排序可按时效结束：actions（若干次行动）/ stage（到本阶段结束）/ "
     "event（到指定事件）/ manual（手动撤销）。\n"
-    "- 生图：generate_character_portrait（角色立绘，透明背景）/ "
+    "- 生图：generate_character_portrait（角色立绘，透明背景，只用于当前对局）/ "
     "generate_background（小屋背景并应用）；只在用户要求时调用。\n"
     "- 写入类工具必须传 basis：用户明确要求时填 user，你自行提出时填 conductor。"
     "系统按权限级别执行：直接执行，或先生成确认卡片；你无法绕过。\n"
