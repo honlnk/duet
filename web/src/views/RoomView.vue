@@ -161,6 +161,154 @@ function pickNext(roleId: string) {
   nextPickerLeft.value = 0
 }
 
+// ----------------------------- 语音播放（计划 7 / 9.2） -----------------------------
+// 服务端逐句合成推 audio_chunk（24kHz/16bit/单声道 PCM，base64）；
+// 缓冲约 300ms 后开播，后续边到边播；文字揭示跟随音频进度，无音频回退匀速揭示。
+interface ScheduledSentence {
+  sentence: number
+  startAt: number
+  dur: number
+}
+let audioCtx: AudioContext | null = null
+let nextStartTime = 0
+let scheduledTotal = 0
+let sentenceTimeline: ScheduledSentence[] = []
+let audioRevealTimer: ReturnType<typeof setInterval> | null = null
+let lastChunkAt = 0
+const lastAudioChunk = computed(() => room.audioQueue[room.audioQueue.length - 1] ?? null)
+
+function ensureAudioCtx(): AudioContext {
+  if (!audioCtx) audioCtx = new AudioContext()
+  return audioCtx
+}
+
+function pcmToBuffer(ctx: AudioContext, b64: string): AudioBuffer {
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+  const i16 = new Int16Array(bytes.buffer, 0, Math.floor(bytes.byteLength / 2))
+  const buf = ctx.createBuffer(1, Math.max(1, i16.length), 24000)
+  const ch = buf.getChannelData(0)
+  for (let i = 0; i < i16.length; i += 1) ch[i] = (i16[i] ?? 0) / 32768
+  return buf
+}
+
+function scheduleChunk(chunk: NonNullable<typeof lastAudioChunk.value>) {
+  const ctx = ensureAudioCtx()
+  const buf = pcmToBuffer(ctx, chunk.pcm)
+  if (nextStartTime === 0) {
+    // 首句缓冲约 300ms 再开播（9.2）
+    nextStartTime = ctx.currentTime + 0.3
+    sentenceTimeline = []
+    scheduledTotal = 0
+  }
+  const src = ctx.createBufferSource()
+  src.buffer = buf
+  src.connect(ctx.destination)
+  src.start(nextStartTime)
+  sentenceTimeline.push({ sentence: chunk.sentence, startAt: nextStartTime, dur: buf.duration })
+  nextStartTime += buf.duration
+  scheduledTotal += buf.duration
+  lastChunkAt = Date.now()
+  if (!audioRevealTimer) {
+    room.audioDriven = true
+    audioRevealTimer = setInterval(audioRevealTick, 100)
+  }
+}
+
+function resetAudioTrack() {
+  if (audioRevealTimer) {
+    clearInterval(audioRevealTimer)
+    audioRevealTimer = null
+  }
+  sentenceTimeline = []
+  nextStartTime = 0
+  scheduledTotal = 0
+  room.audioDriven = false
+}
+
+function audioRevealTick() {
+  const ctx = audioCtx
+  const d = room.display
+  if (!ctx || !d || d.done || ctx.state !== 'running') return
+  const t = ctx.currentTime
+  for (const s of sentenceTimeline) {
+    if (t >= s.startAt && t < s.startAt + s.dur) {
+      if (d.revealed < s.sentence) {
+        d.revealed = s.sentence
+        d.currentChars = 0
+        room.reportProgress(s.sentence)
+      }
+      const sent = d.sentences[s.sentence] ?? ''
+      d.currentChars = Math.min(
+        sent.length,
+        Math.floor((sent.length * (t - s.startAt)) / Math.max(0.05, s.dur)),
+      )
+      return
+    }
+  }
+  const last = sentenceTimeline[sentenceTimeline.length - 1]
+  if (last && t >= last.startAt + last.dur) {
+    if (last.sentence >= d.sentences.length - 1) {
+      // 末句音频播完：整句揭示收尾
+      d.revealed = d.sentences.length
+      d.currentChars = 0
+      room.reportProgress(d.sentences.length)
+      d.done = true
+      room.send({ type: 'display_ended' })
+      resetAudioTrack()
+      return
+    }
+    // 已播句子全部揭完；后续句子音频未到——超过 5 秒视为合成失败，回退匀速揭示
+    d.revealed = last.sentence + 1
+    d.currentChars = 0
+    if (Date.now() - lastChunkAt > 5000) {
+      resetAudioTrack()
+    }
+  }
+}
+
+watch(lastAudioChunk, (chunk) => {
+  if (chunk && voiceOn.value && room.status === 'running') scheduleChunk(chunk)
+})
+
+// 新展示开始：重置音频轨道（fresh 展示由服务端自动推送；续播由 startDisplay 发 audio_sync）
+watch(
+  () => room.display && [room.display.roleId, room.display.text].join('|'),
+  () => {
+    resetAudioTrack()
+  },
+)
+
+// 声音开关：关=暂停音频回退匀速揭示；开=从当前句边界重新合成续播（7.6）
+watch(voiceOn, (on) => {
+  const d = room.display
+  if (!on) {
+    audioCtx?.suspend()
+    resetAudioTrack()
+  } else if (d && !d.done && room.status === 'running') {
+    audioCtx?.resume()
+    room.audioSync(d.revealed)
+  }
+})
+
+// 暂停冻结/继续续播（7.4）
+watch(
+  () => room.status,
+  (status, prev) => {
+    if (status === 'paused' && prev === 'running') {
+      audioCtx?.suspend()
+      resetAudioTrack()
+    } else if (status === 'running' && prev === 'paused') {
+      audioCtx?.resume()
+      const d = room.display
+      if (d && !d.done && voiceOn.value) {
+        room.audioSync(d.revealed)
+      }
+    }
+  },
+)
+
 function sendConductor() {
   const text = conductorDraft.value.trim()
   if (!text) return

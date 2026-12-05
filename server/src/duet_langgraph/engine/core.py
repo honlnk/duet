@@ -631,6 +631,10 @@ class GameEngine:
 
     # ----------------------------- 阶段完成 -----------------------------
 
+    def note_error(self, where: str, detail: str) -> GameEvent:
+        """非引擎故障的运行期错误（如合成失败）写入公开事件流（计划 7.5）。"""
+        return self._emit("error", "system", "public", {"where": where, "detail": detail})
+
     def _facts(self) -> dict[str, Any]:
         return {
             "gameStatus": self.status,

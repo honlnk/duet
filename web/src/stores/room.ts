@@ -24,6 +24,13 @@ export interface DisplayState {
   resumedFrom: number
 }
 
+export interface AudioChunkMsg {
+  roleId: string
+  sentence: number
+  pcm: string
+  durationMs: number
+}
+
 export const useRoomStore = defineStore('room', () => {
   const gameId = ref('')
   const status = ref<'pending' | 'running' | 'paused' | 'ended' | ''>('')
@@ -53,6 +60,9 @@ export const useRoomStore = defineStore('room', () => {
   /** 展示状态（流水线） */
   const display = ref<DisplayState | null>(null)
   let revealTimer: ReturnType<typeof setInterval> | null = null
+  /** 语音播放（计划 7）：服务端推送的音频块队列；揭示是否由音频驱动 */
+  const audioQueue = ref<AudioChunkMsg[]>([])
+  const audioDriven = ref(false)
 
   const connected = ref(false)
   let ws: WebSocket | null = null
@@ -142,6 +152,13 @@ export const useRoomStore = defineStore('room', () => {
         String(msg.text),
         Number(msg.resumeFrom ?? 0),
       )
+    } else if (type === 'audio_chunk') {
+      audioQueue.value.push({
+        roleId: String(msg.roleId),
+        sentence: Number(msg.sentence),
+        pcm: String(msg.pcm),
+        durationMs: Number(msg.durationMs),
+      })
     } else if (type === 'conductor_event') {
       handleConductorEvent(msg)
     } else if (type === 'error') {
@@ -222,6 +239,8 @@ export const useRoomStore = defineStore('room', () => {
 
   function startDisplay(roleId: string, text: string, resumedFrom: number) {
     stopReveal()
+    audioQueue.value = []
+    audioDriven.value = false
     const sentences = splitSentences(text)
     display.value = {
       roleId,
@@ -241,12 +260,18 @@ export const useRoomStore = defineStore('room', () => {
       finishDisplay()
       return
     }
+    if (resumedFrom > 0) {
+      // 断线重连/恢复：从句边界重新合成剩余句子（7.4）
+      send({ type: 'audio_sync', sentence: resumedFrom })
+    }
     revealTimer = setInterval(() => tickReveal(), 60)
   }
 
   function tickReveal() {
     const d = display.value
     if (!d || d.done) return
+    if (status.value !== 'running') return // 暂停冻结（7.4）
+    if (audioDriven.value) return // 揭示由音频进度驱动（计划 7.2）
     const sentence = d.sentences[d.revealed]
     if (!sentence) {
       finishDisplay()
@@ -309,6 +334,14 @@ export const useRoomStore = defineStore('room', () => {
   function resolvePending(pendingId: string, approved: boolean, note = '') {
     send({ type: 'resolve_pending', pendingId, approved, note })
   }
+  /** 音频进度从句 N 重新合成（重连/恢复/开声） */
+  function audioSync(sentence: number) {
+    send({ type: 'audio_sync', sentence })
+  }
+  /** 音频驱动的揭示上报句边界（进度口径与匀速揭示一致） */
+  function reportProgress(sentenceIndex: number) {
+    send({ type: 'display_progress', sentenceIndex })
+  }
 
   function handleConductorEvent(msg: Record<string, unknown>) {
     if (msg.kind === 'pending' && msg.pending) {
@@ -340,6 +373,8 @@ export const useRoomStore = defineStore('room', () => {
     presetName,
     hostBubble,
     display,
+    audioQueue,
+    audioDriven,
     connected,
     currentUserRole,
     isActorUserControlled,
@@ -357,5 +392,7 @@ export const useRoomStore = defineStore('room', () => {
     release,
     conductorChat,
     resolvePending,
+    audioSync,
+    reportProgress,
   }
 })

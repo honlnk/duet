@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import uuid
@@ -20,6 +21,7 @@ from typing import Any
 from fastapi import WebSocket, WebSocketDisconnect
 
 from ..ai import speaker
+from ..ai import voices as voices_lib
 from ..ai.speaker import SpeechError
 from ..engine.core import EngineError, GameEngine, GameEvent, truncate_to_quota
 from ..memory.store import MemoryStore
@@ -100,6 +102,113 @@ def _default_llm():
     )
 
 
+# ----------------------------- 语音合成（计划 7 / 9.2） -----------------------------
+
+
+def _tts_record() -> dict[str, Any] | None:
+    """默认合成连接完整记录；未配置返回 None（按文字节奏展示）。"""
+    try:
+        return provider_store.default_connection("tts")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _load_cast_voices(preset: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """阵容 → 角色（按 slot）→ 两代音色表。"""
+    result: dict[str, dict[str, str]] = {}
+    for item in preset.get("cast") or []:
+        slot = str(item.get("slot", ""))
+        char = library_store.get_character(str(item.get("characterId", "")))
+        voices = (char or {}).get("voices")
+        if slot and isinstance(voices, dict) and voices:
+            result[slot] = {str(k): str(v) for k, v in voices.items()}
+    return result
+
+
+def _load_cast_voices_by_name(preset_name: str) -> dict[str, dict[str, str]]:
+    """重启恢复：预设按名称回查阵容（库内重名取首个）。"""
+    for p in library_store.list_presets():
+        if p.get("name") == preset_name:
+            return _load_cast_voices(p)
+    return {}
+
+
+def _voice_for(session: RoomSession, role_id: str, record: dict[str, Any]) -> str | None:
+    """角色音色：按合成连接代际取对应一代（9.2 两代不通用），缺则用目录首个。"""
+    generation = str(record.get("generation", "3.0"))
+    voices = session.cast_voices.get(role_id) or {}
+    voice = voices.get(generation)
+    if not voice:
+        voice = voices_lib.default_voice_id(generation)
+    return voice or None
+
+
+async def _synthesize_sentence(
+    record: dict[str, Any], text: str, voice_id: str, speed_ratio: float
+) -> bytes:
+    """句级合成（独立函数便于测试注入）。"""
+    from ..ai import tts as tts_mod
+
+    return await tts_mod.synthesize(record, text, voice_id, speed_ratio=speed_ratio)
+
+
+async def _pump_tts_audio(
+    session: RoomSession, role_id: str, text: str, start_sentence: int = 0
+) -> None:
+    """逐句合成当前展示的发言并推送音频块（9.2）。
+
+    - 用户当值角色不合成（7.6）；未配置合成连接直接返回（7.7 文字节奏兜底）；
+    - 失败写公开事件流，文字照常展示（7.5）。
+    """
+    record = _tts_record()
+    if record is None:
+        return
+    if role_id == "conductor" or session.engine.controller_of(role_id) == "user":
+        return
+    voice = _voice_for(session, role_id, record)
+    if not voice:
+        return
+    from ..ai import tts as tts_mod
+
+    sp = session.engine.stage_speech()
+    speed = tts_mod.speed_ratio_for(sp.chars_per_minute)
+    sentences = tts_mod.split_sentences(text)
+    for idx in range(max(0, start_sentence), len(sentences)):
+        if session.displaying is None or session.displaying["role_id"] != role_id:
+            return  # 展示已切换/结束
+        sentence = sentences[idx]
+        try:
+            pcm = await _synthesize_sentence(record, sentence, voice, speed)
+        except Exception as e:  # noqa: BLE001
+            event = session.engine.note_error("tts", f"语音合成失败，已按文字展示：{e}")
+            session.persist([event])
+            await session.broadcast_events([event])
+            return
+        duration_ms = int(tts_mod.pcm_duration_seconds(pcm) * 1000)
+        await session.broadcast(
+            {
+                "type": "audio_chunk",
+                "roleId": role_id,
+                "sentence": idx,
+                "pcm": base64.b64encode(pcm).decode("ascii"),
+                "durationMs": duration_ms,
+                "gameId": session.game_id,
+            }
+        )
+
+
+def _kick_tts(session: RoomSession, start_sentence: int = 0) -> None:
+    """为当前展示启动合成推送（先取消旧任务；不阻塞展示主流程）。"""
+    if session.tts_task is not None and not session.tts_task.done():
+        session.tts_task.cancel()
+    displaying = session.displaying
+    if displaying is None:
+        return
+    session.tts_task = asyncio.create_task(
+        _pump_tts_audio(session, displaying["role_id"], displaying["text"], start_sentence)
+    )
+
+
 # ----------------------------- 房间会话 -----------------------------
 
 
@@ -119,6 +228,9 @@ class RoomSession:
         self.generate_role: str | None = None  # 在途生成对应的角色（接管时取消用）
         self.displaying: dict[str, Any] | None = None  # {role_id, text, committed, boundary}
         self.displaying_committed = False
+        # 语音合成（计划 7）：角色 → 两代音色表；当前展示的合成任务
+        self.cast_voices: dict[str, dict[str, str]] = {}
+        self.tts_task: asyncio.Task[None] | None = None
         # 断线计时
         self.disconnect_timer: asyncio.TimerHandle | None = None
         # 运行锁：流水线推进互斥
@@ -235,6 +347,7 @@ class RoomHub:
         session.preset_name = preset["name"]
         session.topic = str(preset.get("topic", ""))
         session.rules_json = json.dumps(preset["rulesPackage"], ensure_ascii=False)
+        session.cast_voices = _load_cast_voices(preset)
         _attach_hub(self, session)
         self.sessions[game_id] = session
         session.persist()
@@ -291,6 +404,7 @@ class RoomHub:
         session = RoomSession(game_id, engine, memory)
         session.preset_name = row["preset"]
         session.rules_json = row["rules_json"]
+        session.cast_voices = _load_cast_voices_by_name(row["preset"])
         _attach_hub(self, session)
         self.sessions[game_id] = session
         return session
@@ -590,6 +704,9 @@ async def _handle_message(
             if engine.status == "running":
                 event = engine.pause("user")
                 session.persist([event])
+                # 冻结合成推送；恢复时页面以句边界 audio_sync 重新合成剩余句子（7.4）
+                if session.tts_task is not None and not session.tts_task.done():
+                    session.tts_task.cancel()
                 await session.broadcast(
                     {"type": "event", "event": event.to_dict(), "gameId": session.game_id}
                 )
@@ -610,6 +727,9 @@ async def _handle_message(
             )
         elif mtype == "display_started":
             await _cmd_display_started(session)
+        elif mtype == "audio_sync":
+            # 断线重连/服务重启：从句边界重新合成剩余句子（7.4）
+            _kick_tts(session, max(0, int(message.get("sentence", 0))))
         elif mtype == "display_progress":
             if session.displaying is not None:
                 session.displaying["boundary"] = int(message.get("sentenceIndex", 0))
@@ -744,6 +864,8 @@ async def _show_staged(session: RoomSession) -> None:
             "gameId": session.game_id,
         }
     )
+    # 首句随展示开始合成推送（9.2）；用户当值/未配置合成连接时为空操作
+    _kick_tts(session)
 
 
 async def _cmd_display_started(session: RoomSession) -> None:

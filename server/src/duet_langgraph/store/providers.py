@@ -522,6 +522,16 @@ def get_connection(id_: str) -> dict[str, Any] | None:
     return None
 
 
+def default_connection(category: str) -> dict[str, Any] | None:
+    """内部使用：某类的默认连接完整记录（含真实凭证与代际），无则 None。"""
+    data = _load_raw()
+    default_id = _effective_defaults(data).get(category, "")
+    for p in _providers_of(data, category):
+        if p.get("id") == default_id:
+            return p
+    return None
+
+
 def connection_item(id_: str) -> dict[str, Any] | None:
     record = get_connection(id_)
     return _to_connection_item(record) if record else None
