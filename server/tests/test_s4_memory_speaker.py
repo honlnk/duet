@@ -28,7 +28,7 @@ def make_brief(role_id: str, name: str, chars: int = 200) -> RoleBrief:
     return RoleBrief(
         role_id=role_id,
         name=name,
-        faction="pro",
+        faction="正方",
         duty="立论",
         style="沉稳",
         topic="人工智能发展应优先考虑效率还是风险",
@@ -178,14 +178,25 @@ def test_summarizer_failure_keeps_memory_intact():
 # ----------------------------- 验收 3：选人独立调用 -----------------------------
 
 
+def _tool_message(role_id: str) -> dict:
+    return {
+        "content": "",
+        "tool_calls": [
+            {"function": {"name": "assign_next", "arguments": f'{{"roleId": "{role_id}"}}'}}
+        ],
+    }
+
+
 def test_pick_next_uses_same_context_independent_copy():
     calls: list[list[dict[str, str]]] = []
 
     async def fake_llm(messages, temperature, max_tokens, thinking):
         calls.append([dict(m) for m in messages])
-        if len(calls) == 1:
-            return "这是一句发言。", {"input_tokens": 100}
-        return "con-2", {"input_tokens": 105}
+        return "这是一句发言。", {"input_tokens": 100}
+
+    async def fake_pick_llm(messages, temperature, max_tokens, thinking, tools):
+        calls.append([dict(m) for m in messages])
+        return _tool_message("con-2")
 
     brief = make_brief("pro-1", "正方一辩")
     history = [{"role": "user", "content": "正方一辩：先前的话。"}]
@@ -194,7 +205,7 @@ def test_pick_next_uses_same_context_independent_copy():
     )
     pick = asyncio.run(
         pick_next_candidate(
-            llm=fake_llm,
+            llm=fake_pick_llm,
             brief=brief,
             rules_name="四对四辩论",
             history=history,
@@ -210,12 +221,12 @@ def test_pick_next_uses_same_context_independent_copy():
 
 
 def test_pick_next_unparsable_returns_none():
-    async def fake_llm(messages, temperature, max_tokens, thinking):
-        return "我觉得吧，随便谁都可以。", None
+    async def fake_pick_llm(messages, temperature, max_tokens, thinking, tools):
+        return {"content": "我觉得吧，随便谁都可以。", "tool_calls": []}
 
     pick = asyncio.run(
         pick_next_candidate(
-            llm=fake_llm,
+            llm=fake_pick_llm,
             brief=make_brief("pro-1", "正方一辩"),
             rules_name="四对四辩论",
             history=[],

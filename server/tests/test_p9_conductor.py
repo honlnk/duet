@@ -41,6 +41,11 @@ def conductor_client(tmp_path, monkeypatch):
         return call
 
     monkeypatch.setattr(room_mod, "_default_llm", scripted_llm)
+    # F-03：选人调用替换为脚本替身（固定提交 con-1，不连真实服务）
+    from testkit_room import install_fake_pick
+
+    install_fake_pick(monkeypatch, "con-1")
+
     monkeypatch.setattr(room_mod, "VIEWER_LOST_TIMEOUT_S", 60)
     library_store.seed_builtins()
     with TestClient(create_app()) as client:
@@ -295,6 +300,9 @@ def test_start_pause_resume_end_delete(conductor_client, monkeypatch):
 def test_rematch_and_switch(conductor_client, monkeypatch):
     """再来一局与切换当前对局（后者自动暂停原进行中的对局）。"""
     game_a = _create_game(conductor_client)
+    # F-23：只有已结束的对局可以再来一局——先结束 game_a
+    _session(game_a).engine.end("user_request")
+    _session(game_a).persist()
     _install_fake_agent(
         monkeypatch,
         {

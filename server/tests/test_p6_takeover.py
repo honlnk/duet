@@ -72,6 +72,11 @@ def takeover_client(tmp_path, monkeypatch):
         return call
 
     room_mod._default_llm = recording_llm
+    # F-03：选人调用替换为脚本替身（固定提交 con-1，不连真实服务）
+    from testkit_room import install_fake_pick
+
+    install_fake_pick(monkeypatch, "con-1")
+
     room_mod.VIEWER_LOST_TIMEOUT_S = 60
     library_store.seed_builtins()
     with TestClient(create_app()) as client:
@@ -116,6 +121,15 @@ def _recv_until_display(ws, limit: int = 40) -> dict:
         if msg.get("type") == "display_command":
             return msg
     raise AssertionError("没等到 display_command")
+
+
+def _recv_until_ai_display(ws, limit: int = 60) -> dict:
+    """等下一条 AI 发言的展示指令（跳过用户发言的纯文字回显，F-02）。"""
+    for _ in range(limit):
+        msg = json.loads(ws.receive_text())
+        if msg.get("type") == "display_command" and not msg.get("userSpeech"):
+            return msg
+    raise AssertionError("没等到 AI 的 display_command")
 
 
 def _respond_all_displays(ws, rounds: int) -> None:
@@ -166,10 +180,15 @@ def test_takeover_discards_unspoken_staged(takeover_client):
         time.sleep(0.3)
         assert session.generate_task is None and session.staged is None
         # 用户以 con-1 身份发言：立论完成 → 主持 → 攻辩 pro-2 接上
+        # （先收到自己发言的纯文字回显展示，F-02；跳过后才是 AI 的展示）
         ws.send_text(
             json.dumps({"type": "submit_speech", "text": "反方一辩认为：先划底线再谈效率。"})
         )
-        cmd2 = _recv_until_display(ws, limit=60)
+        echo = _recv_until_display(ws, limit=60)
+        assert echo["userSpeech"] is True and echo["roleId"] == "con-1"
+        ws.send_text(json.dumps({"type": "display_started"}))
+        ws.send_text(json.dumps({"type": "display_ended"}))
+        cmd2 = _recv_until_ai_display(ws, limit=60)
         assert cmd2["roleId"] == "pro-2"
 
 

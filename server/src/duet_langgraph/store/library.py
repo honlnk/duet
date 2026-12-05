@@ -109,6 +109,31 @@ def save_character(character: dict[str, Any]) -> dict[str, Any]:
     return character
 
 
+def update_character(character_id: str, changes: dict[str, Any]) -> dict[str, Any] | None:
+    """按编号更新角色预设的给定字段（F-17）；不存在返回 None。"""
+    with _lock:
+        data = _read_raw()
+        for c in data.setdefault("characters", []):
+            if c.get("id") == character_id:
+                c.update(changes)
+                _write_raw(data)
+                return dict(c)
+    return None
+
+
+def delete_character(character_id: str) -> bool:
+    """按编号删除角色预设（F-17）；引用它的槽位在建局时回落内置角色。"""
+    with _lock:
+        data = _read_raw()
+        characters = data.setdefault("characters", [])
+        remaining = [c for c in characters if c.get("id") != character_id]
+        if len(remaining) == len(characters):
+            return False
+        data["characters"] = remaining
+        _write_raw(data)
+    return True
+
+
 def list_presets() -> list[dict[str, Any]]:
     with _lock:
         return list(_read_raw().get("presets", []))
@@ -129,3 +154,28 @@ def save_preset(preset: dict[str, Any]) -> dict[str, Any]:
             presets[existing] = preset
         _write_raw(data)
     return preset
+
+
+def update_preset(preset_id: str, changes: dict[str, Any]) -> dict[str, Any] | None:
+    """按编号修改玩法预设的给定字段（F-20）；内置预设同样可改。"""
+    with _lock:
+        data = _read_raw()
+        for p in data.setdefault("presets", []):
+            if p.get("id") == preset_id:
+                p.update(changes)
+                _write_raw(data)
+                return dict(p)
+    return None
+
+
+def delete_preset(preset_id: str) -> bool:
+    """按编号删除玩法预设（F-20）；内置预设同样可删，已建对局不受影响。"""
+    with _lock:
+        data = _read_raw()
+        presets = data.setdefault("presets", [])
+        remaining = [p for p in presets if p.get("id") != preset_id]
+        if len(remaining) == len(presets):
+            return False
+        data["presets"] = remaining
+        _write_raw(data)
+    return True

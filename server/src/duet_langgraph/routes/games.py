@@ -64,6 +64,7 @@ def _archived_detail(row: dict, events: list[dict]) -> dict:
         "control": snap.get("control") or {},
         "actor": snap.get("actor"),
         "verdict": snap.get("verdict"),
+        "cast": snap.get("cast") or [],
         "directives": game_store.list_directives(row["id"], status=None),
         "statistics": _statistics_from_events(rules, events),
         "events": events,
@@ -154,7 +155,7 @@ async def rematch(game_id: str) -> dict:
     try:
         new_id = hub.rematch(game_id)
     except ValueError as e:
-        return JSONResponse({"error": str(e)}, status_code=404)
+        return JSONResponse({"error": str(e)}, status_code=400)
     return {"gameId": new_id}
 
 

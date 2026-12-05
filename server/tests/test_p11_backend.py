@@ -43,6 +43,11 @@ def p11_client(tmp_path, monkeypatch):
         return call
 
     monkeypatch.setattr(room_mod, "_default_llm", scripted_llm)
+    # F-03：选人调用替换为脚本替身（固定提交 con-1，不连真实服务）
+    from testkit_room import install_fake_pick
+
+    install_fake_pick(monkeypatch, "con-1")
+
     monkeypatch.setattr(room_mod, "VIEWER_LOST_TIMEOUT_S", 60)
 
     async def fake_conductor_query(**kwargs):

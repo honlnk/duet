@@ -113,8 +113,11 @@ async def main_async() -> int:
         if memory.needs_compression(actor):
             memory.compress(actor)
         text, usage = await speaker.generate_speech(
-            llm=llm, brief=brief, rules_name=engine.rules.game.name,
-            history=memory.context_messages(actor), thinking="off",
+            llm=llm,
+            brief=brief,
+            rules_name=engine.rules.game.name,
+            history=memory.context_messages(actor),
+            thinking="off",
         )
         events = engine.submit_speech(text)
         memory.commit_events(events)

@@ -346,6 +346,21 @@ def resolve_pending(pending_id: str, status: str, note: str | None = None) -> di
     }
 
 
+def load_pending(pending_id: str) -> dict[str, Any] | None:
+    """读取待确认记录（不论状态），供执行前判断种类（F-14 忙碌拒绝）。"""
+    conn = _get_conn()
+    row = conn.execute("SELECT * FROM pendings WHERE id = ?", (pending_id,)).fetchone()
+    if row is None:
+        return None
+    return {
+        "id": row["id"],
+        "game_id": row["game_id"],
+        "kind": row["kind"],
+        "payload": json.loads(row["payload_json"]),
+        "status": row["status"],
+    }
+
+
 def list_open_pendings(game_id: str | None = None) -> list[dict[str, Any]]:
     conn = _get_conn()
     if game_id:
@@ -385,16 +400,40 @@ def load_conductor_chats(game_id: str | None = None, limit: int = 100) -> list[d
     conn = _get_conn()
     if game_id:
         rows = conn.execute(
-            "SELECT role, content, ts FROM conductor_chats WHERE game_id = ? OR game_id IS NULL"
+            "SELECT role, content, ts FROM conductor_chats"
+            " WHERE (game_id = ? OR game_id IS NULL) AND role != 'summary'"
             " ORDER BY id DESC LIMIT ?",
             (game_id, limit),
         ).fetchall()
     else:
         rows = conn.execute(
-            "SELECT role, content, ts FROM conductor_chats ORDER BY id DESC LIMIT ?",
+            "SELECT role, content, ts FROM conductor_chats"
+            " WHERE role != 'summary' ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
     return [{"role": r["role"], "content": r["content"], "ts": r["ts"]} for r in reversed(rows)]
+
+
+def save_conductor_summary(content: str) -> None:
+    """保存指挥家工作对话的压缩摘要（F-21）：带特殊标记的记录，每次压缩后覆盖。"""
+    conn = _get_conn()
+    with _lock:
+        conn.execute("DELETE FROM conductor_chats WHERE role = 'summary' AND game_id IS NULL")
+        conn.execute(
+            "INSERT INTO conductor_chats (game_id, role, content, ts)"
+            " VALUES (NULL, 'summary', ?, ?)",
+            (content, _now()),
+        )
+        conn.commit()
+
+
+def load_conductor_summary() -> str:
+    conn = _get_conn()
+    row = conn.execute(
+        "SELECT content FROM conductor_chats WHERE role = 'summary' AND game_id IS NULL"
+        " ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    return row["content"] if row else ""
 
 
 # ----------------------------- 角色记忆摘要（阶段 11） -----------------------------
