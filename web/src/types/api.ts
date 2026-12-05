@@ -287,6 +287,8 @@ export interface RoomSnapshot {
   stage?: { id: string; name: string }
   actor?: string | null
   controller?: string
+  allowedChars?: number | null
+  stageTotalSec?: number | null
   quota?: Record<string, number>
   waitingHosting?: boolean
   hostKind?: string

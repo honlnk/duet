@@ -6,7 +6,7 @@
  * 底部发言框与指挥家抽屉、常驻控制（开始/暂停/继续、声音开关占位、
  * 后台入口、游戏库、角色库）、待开始预览、裁决确认卡、结算弹窗。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import AppLogo from '@/components/AppLogo.vue'
 import GameLibraryModal from '@/components/GameLibraryModal.vue'
 import CharacterLibraryModal from '@/components/CharacterLibraryModal.vue'
@@ -26,6 +26,9 @@ const conductorDraft = ref('')
 const voiceOn = ref(true)
 const libraryCharacters = ref<Array<{ id: string; slot: string; name: string; materialId: string }>>([])
 const conductorMessages = ref<Array<{ role: string; content: string }>>([])
+// 自由辩论当值时指定下一位：15 秒不选自动代选（引擎规则兜底）
+const nextPickerLeft = ref(0)
+let nextPickerTimer: ReturnType<typeof setInterval> | null = null
 
 const materialUrl = (id: string) => `/api/materials/${encodeURIComponent(id)}/file`
 
@@ -103,6 +106,59 @@ function submitDraft() {
   if (!text || !room.actor) return
   room.submitSpeech(text)
   draft.value = ''
+}
+
+// 余额字数：允许字数随剩余额度变化；低于 20% 提示；到上限自动发送（计划 6）
+const remainingChars = computed(() => {
+  if (room.allowedChars === null) return null
+  return Math.max(0, room.allowedChars - draft.value.length)
+})
+const quotaLow = computed(() => {
+  if (room.allowedChars === null || room.stageTotalSec === null) return false
+  const full = Math.floor((room.stageTotalSec * 240) / 60) // 按默认 240 字/分估算满额
+  return full > 0 && room.allowedChars < full * 0.2
+})
+
+watch(draft, (text) => {
+  const cap = room.allowedChars
+  if (cap !== null && cap > 0 && text.length >= cap) {
+    const clipped = text.slice(0, cap)
+    room.submitSpeech(clipped)
+    draft.value = ''
+  }
+})
+
+// 自由辩论当值：15 秒倒计时选下一位，超时收起（引擎规则代选兜底）
+const freeStageUserTurn = computed(
+  () =>
+    room.isActorUserControlled &&
+    room.stage?.id === 'free' &&
+    room.status === 'running',
+)
+watch(freeStageUserTurn, (active) => {
+  if (active && nextPickerLeft.value === 0) {
+    nextPickerLeft.value = 15
+    nextPickerTimer = setInterval(() => {
+      nextPickerLeft.value -= 1
+      if (nextPickerLeft.value <= 0 && nextPickerTimer) {
+        clearInterval(nextPickerTimer)
+        nextPickerTimer = null
+      }
+    }, 1000)
+  } else if (!active && nextPickerTimer) {
+    clearInterval(nextPickerTimer)
+    nextPickerTimer = null
+    nextPickerLeft.value = 0
+  }
+})
+
+function pickNext(roleId: string) {
+  room.assignNext(roleId)
+  if (nextPickerTimer) {
+    clearInterval(nextPickerTimer)
+    nextPickerTimer = null
+  }
+  nextPickerLeft.value = 0
 }
 
 function sendConductor() {
@@ -388,21 +444,48 @@ const factionName = (id: string) =>
         </div>
       </div>
 
+      <!-- 自由辩论当值：指定下一位（15 秒不选自动代选） -->
+      <div
+        v-if="freeStageUserTurn && nextPickerLeft > 0"
+        class="mb-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-border-subtle bg-white px-3 py-2 text-xs shadow"
+      >
+        <span class="text-text-dim">指定下一位发言者（{{ nextPickerLeft }}s，不选则自动代选）：</span>
+        <button
+          v-for="r in room.roles"
+          :key="r.id"
+          type="button"
+          class="rounded-md border border-border-subtle px-2 py-0.5 text-xs text-text-main transition hover:border-accent hover:bg-bg-hover"
+          @click="pickNext(r.id)"
+        >
+          {{ r.name }}
+        </button>
+      </div>
+
       <div class="flex items-center gap-2">
         <!-- 用户当值发言框 -->
         <template
           v-if="room.isActorUserControlled && room.actor && room.actor !== 'conductor' && room.status === 'running'"
         >
-          <input
-            v-model="draft"
-            type="text"
-            :placeholder="`轮到你了（${roleById[room.actor]?.name ?? room.actor}），还能说约 ${Math.floor((room.quota[room.actor] ?? 60) * 4)} 字`"
-            class="flex-1 rounded-md border border-border-subtle bg-white px-3 py-1.5 text-sm text-text-main outline-none focus:border-accent"
-            @keydown.enter="submitDraft"
-          />
+          <div class="flex min-w-0 flex-1 items-center gap-2">
+            <input
+              v-model="draft"
+              type="text"
+              :placeholder="`轮到你以「${roleById[room.actor]?.name ?? room.actor}」发言`"
+              class="min-w-0 flex-1 rounded-md border border-border-subtle bg-white px-3 py-1.5 text-sm text-text-main outline-none focus:border-accent"
+              @keydown.enter="submitDraft"
+            />
+            <span
+              v-if="remainingChars !== null"
+              class="shrink-0 text-xs"
+              :class="quotaLow ? 'text-danger' : 'text-text-dim'"
+              :title="quotaLow ? '额度已低于 20%，请尽快发言' : '剩余可发字数'"
+            >
+              {{ quotaLow ? '额度不足 20% · ' : '' }}余 {{ remainingChars }} 字
+            </span>
+          </div>
           <button
             type="button"
-            class="rounded-md bg-accent px-3 py-1.5 text-sm text-white hover:opacity-90"
+            class="shrink-0 rounded-md bg-accent px-3 py-1.5 text-sm text-white hover:opacity-90"
             @click="submitDraft"
           >
             发言
@@ -410,6 +493,9 @@ const factionName = (id: string) =>
         </template>
         <div v-else class="flex-1 text-xs text-text-dim">
           <template v-if="room.status === 'ended'">比赛已结束——可再来一局或去游戏库开新局。</template>
+          <template v-else-if="room.currentUserRole && room.status === 'running'">
+            你正以「{{ roleById[room.currentUserRole]?.name ?? room.currentUserRole }}」身份在场——轮到你时可在下方发言。
+          </template>
           <template v-else-if="room.actor && room.actor !== 'conductor' && room.status === 'running'">
             轮到 {{ roleById[room.actor]?.name ?? room.actor }} 发言…
           </template>
@@ -417,6 +503,7 @@ const factionName = (id: string) =>
           <template v-else>&nbsp;</template>
         </div>
         <button
+          v-if="!room.currentUserRole"
           type="button"
           class="shrink-0 rounded-md border border-border-subtle bg-white px-3 py-1.5 text-sm text-text-main transition hover:bg-bg-hover"
           @click="toggleConductor"
@@ -425,8 +512,11 @@ const factionName = (id: string) =>
         </button>
       </div>
 
-      <!-- 指挥家对话抽屉 -->
-      <div v-if="showConductor" class="mt-2 rounded-lg border border-border-subtle bg-white p-2 shadow">
+      <!-- 指挥家对话抽屉（接管期间隐藏，计划 6.7） -->
+      <div
+        v-if="showConductor && !room.currentUserRole"
+        class="mt-2 rounded-lg border border-border-subtle bg-white p-2 shadow"
+      >
         <div class="max-h-40 space-y-1.5 overflow-y-auto text-sm">
           <div
             v-for="(m, i) in conductorMessages"

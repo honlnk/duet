@@ -31,6 +31,8 @@ export const useRoomStore = defineStore('room', () => {
   const stage = ref<{ id: string; name: string } | null>(null)
   const actor = ref<string | null>(null)
   const controller = ref<string>('system')
+  const allowedChars = ref<number | null>(null)
+  const stageTotalSec = ref<number | null>(null)
   const quota = ref<Record<string, number>>({})
   const waitingHosting = ref(false)
   const verdict = ref<{ winner: string; reason: string; status: string } | null>(null)
@@ -153,6 +155,8 @@ export const useRoomStore = defineStore('room', () => {
     stage.value = snap.stage ?? null
     actor.value = snap.actor ?? null
     controller.value = snap.controller ?? 'system'
+    allowedChars.value = snap.allowedChars ?? null
+    stageTotalSec.value = snap.stageTotalSec ?? null
     quota.value = snap.quota ?? {}
     waitingHosting.value = snap.waitingHosting ?? false
     verdict.value = snap.verdict ?? null
@@ -319,6 +323,8 @@ export const useRoomStore = defineStore('room', () => {
     stage,
     actor,
     controller,
+    allowedChars,
+    stageTotalSec,
     quota,
     waitingHosting,
     verdict,

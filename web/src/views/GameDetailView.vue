@@ -40,9 +40,15 @@ function eventLine(e: RoomEvent): { time: string; text: string } {
     case 'game_ended':
       return { time, text: `比赛结束（${p.reason ?? '正常结束'}）` }
     case 'takeover':
-      return { time, text: `${p.roleId ?? ''} 被用户接管` }
+      return {
+        time,
+        text:
+          p.controller === 'ai'
+            ? `${p.role ?? ''} 交还 AI`
+            : `${p.role ?? ''} 被用户接管`,
+      }
     case 'release':
-      return { time, text: `${p.roleId ?? ''} 交还 AI` }
+      return { time, text: `${p.role ?? ''} 交还 AI` }
     case 'paused':
       return { time, text: `对局暂停（${p.reason ?? ''}）` }
     case 'resumed':

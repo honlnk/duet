@@ -116,6 +116,7 @@ class RoomSession:
         # 流水线状态
         self.staged: dict[str, Any] | None = None  # {role_id, text}
         self.generate_task: asyncio.Task[None] | None = None
+        self.generate_role: str | None = None  # 在途生成对应的角色（接管时取消用）
         self.displaying: dict[str, Any] | None = None  # {role_id, text, committed, boundary}
         self.displaying_committed = False
         # 断线计时
@@ -527,6 +528,14 @@ def _snapshot_payload(session: RoomSession) -> dict[str, Any]:
     actor = engine.current_actor()
     if actor is None and engine.status == "paused" and not engine.waiting_hosting:
         actor = engine.actor
+    # 用户当值时给出余额字数与阶段总额（文字接管输入框用，计划 6）
+    user_turn = actor is not None and actor != "conductor" and engine.controller_of(actor) == "user"
+    allowed_chars = engine.allowed_chars_for(actor) if user_turn else None
+    stage_total_sec = (
+        engine.stage_speech().seconds
+        if user_turn and engine.stage() is not None and engine.stage().action.kind != "conductor"
+        else None
+    )
     return {
         "gameId": session.game_id,
         "status": engine.status,
@@ -539,6 +548,8 @@ def _snapshot_payload(session: RoomSession) -> dict[str, Any]:
         else None,
         "actor": actor,
         "controller": engine.controller_of_actor(),
+        "allowedChars": allowed_chars,
+        "stageTotalSec": stage_total_sec,
         "quota": {k: round(v, 1) for k, v in engine.quota.items()},
         "waitingHosting": engine.waiting_hosting,
         "hostKind": engine.host_kind,
@@ -586,20 +597,9 @@ async def _handle_message(
         elif mtype == "resume":
             await _cmd_resume(session)
         elif mtype == "takeover":
-            events = engine.take_over(str(message.get("roleId", "")))
-            session.persist(events)
-            for e in events:
-                await session.broadcast(
-                    {"type": "event", "event": e.to_dict(), "gameId": session.game_id}
-                )
-            await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+            await _cmd_takeover(session, str(message.get("roleId", "")))
         elif mtype == "release":
-            events = engine.release(str(message.get("roleId", "")))
-            session.persist(events)
-            for e in events:
-                await session.broadcast(
-                    {"type": "event", "event": e.to_dict(), "gameId": session.game_id}
-                )
+            await _cmd_release(session, str(message.get("roleId", "")))
         elif mtype == "submit_speech":
             await _cmd_submit_speech(session, message)
         elif mtype == "assign_next":
@@ -695,12 +695,18 @@ async def _advance_pipeline(session: RoomSession) -> None:
     async with session.flow_lock:
         if session.staged is not None or session.generate_task is not None:
             return
+        session.generate_role = actor
         session.generate_task = asyncio.create_task(_generate_task(session, actor))
 
 
 async def _generate_task(session: RoomSession, role_id: str) -> None:
     try:
         await generate_for_actor(session, role_id)
+        # 生成期间被接管：结果作废（计划 6，脚本化生成可能不挂起导致取消收效晚于产出）
+        if session.engine.controller_of(role_id) == "user":
+            if session.staged is not None and session.staged["role_id"] == role_id:
+                session.staged = None
+            return
         await session.broadcast(
             {"type": "next_ready", "roleId": role_id, "gameId": session.game_id}
         )
@@ -713,8 +719,13 @@ async def _generate_task(session: RoomSession, role_id: str) -> None:
         await session.broadcast_events([event])
         await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
         await session.broadcast({"type": "error", "detail": str(e), "gameId": session.game_id})
+    except asyncio.CancelledError:
+        if session.staged is not None and session.staged["role_id"] == role_id:
+            session.staged = None
+        raise
     finally:
         session.generate_task = None
+        session.generate_role = None
 
 
 async def _show_staged(session: RoomSession) -> None:
@@ -762,6 +773,7 @@ async def _pregenerate_next(session: RoomSession) -> None:
         return
     if session.staged is not None or session.generate_task is not None:
         return  # 下一条不抢占
+    session.generate_role = actor
     session.generate_task = asyncio.create_task(_generate_task(session, actor))
 
 
@@ -773,12 +785,52 @@ async def _cmd_display_ended(session: RoomSession) -> None:
         await _show_staged(session)
 
 
+async def _cmd_takeover(session: RoomSession, role_id: str) -> None:
+    """用户接管（计划 6）：正在发言的这句说完才生效，未开口的暂存发言作废。"""
+    events = session.engine.take_over(role_id)
+    if not events:
+        return  # 已在用户手里
+    # 该角色未开口的暂存发言作废（正在展示的由 display_started 提交，不受影响）
+    if (
+        session.staged is not None
+        and session.staged["role_id"] == role_id
+        and (session.displaying is None or session.displaying["role_id"] != role_id)
+    ):
+        session.staged = None
+    # 取消该角色的在途生成
+    if session.generate_role == role_id and session.generate_task is not None:
+        session.generate_task.cancel()
+    session.persist(events)
+    await session.broadcast_events(events)
+    await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+
+
+async def _cmd_release(session: RoomSession, role_id: str) -> None:
+    """交还角色给 AI：若正轮到该角色且流水线空闲，立即恢复生成（计划 6）。"""
+    events = session.engine.release(role_id)
+    session.persist(events)
+    await session.broadcast_events(events)
+    await session.broadcast({"type": "game_update", **_snapshot_payload(session)})
+    if (
+        session.engine.status == "running"
+        and session.engine.current_actor() == role_id
+        and session.staged is None
+        and session.generate_task is None
+        and session.displaying is None
+        and not session.engine.waiting_hosting
+    ):
+        await _advance_pipeline(session)
+
+
 async def _cmd_submit_speech(session: RoomSession, message: dict[str, Any]) -> None:
     """用户以角色身份提交发言（文字接管 / 用户当值）。"""
     engine = session.engine
     text = str(message.get("text", "")).strip()
     if not text:
         return
+    actor = engine.current_actor()
+    if actor is None or actor == "conductor" or engine.controller_of(actor) != "user":
+        raise EngineError("当前行动者不由用户控制，不能代为提交")
     next_choice = message.get("nextChoice") or None
     events = engine.submit_speech(text, next_choice=next_choice)
     session.persist(events)
