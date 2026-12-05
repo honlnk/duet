@@ -354,6 +354,120 @@ export interface ProviderListResponse {
 }
 
 /* ------------------------------------------------------------------ */
+/* 服务连接（四类：文字模型 / 语音合成 / 语音识别 / 生图）             */
+/* ------------------------------------------------------------------ */
+
+/** 服务连接类别 */
+export type ServiceCategory = 'text' | 'tts' | 'asr' | 'image'
+
+/** 凭证方式：API Key，或「应用标识 + 访问令牌」（豆包语音旧版控制台） */
+export type ServiceAuthMode = 'apiKey' | 'appAccess'
+
+/** 合成代际（两代音色标识不通用） */
+export type TtsGeneration = '3.0' | '2.0'
+
+/** 识别端点变体 */
+export type AsrEndpointVariant = 'bigmodel_async' | 'bigmodel' | 'bigmodel_nostream'
+
+/**
+ * 服务连接列表项。
+ * 密钥一律打码；不同类别只出现各自相关字段。
+ */
+export interface ServiceConnectionItem {
+  id: string
+  name: string
+  category: ServiceCategory
+  baseUrl: string
+  model: string
+  apiKeyMasked: string
+  /* 文字模型 */
+  protocol?: ApiProtocol
+  pricing?: ProviderPricing
+  contextWindow?: number
+  compressionRatio?: number
+  thinkingConfig?: Record<string, unknown>
+  /* 语音合成 / 语音识别 */
+  authMode?: ServiceAuthMode
+  appId?: string
+  accessTokenMasked?: string
+  resourceId?: string
+  generation?: TtsGeneration
+  endpointVariant?: AsrEndpointVariant
+}
+
+/** 服务连接表单（新建 / 更新）；密钥留空表示不修改 */
+export interface ServiceConnectionFormData {
+  category: ServiceCategory
+  name?: string
+  baseUrl?: string
+  model?: string
+  apiKey?: string
+  /* 文字模型 */
+  protocol?: ApiProtocol
+  pricing?: Partial<ProviderPricing>
+  contextWindow?: number
+  compressionRatio?: number
+  thinkingConfig?: Record<string, unknown> | null
+  /* 语音合成 / 语音识别 */
+  generation?: TtsGeneration
+  resourceId?: string
+  authMode?: ServiceAuthMode
+  appId?: string
+  accessToken?: string
+  endpointVariant?: AsrEndpointVariant
+}
+
+/** GET /api/service-connections 返回 */
+export interface ServiceConnectionsResponse {
+  connections: ServiceConnectionItem[]
+  defaults: Record<ServiceCategory, string>
+}
+
+/** 单个连接测试结果 */
+export interface ConnectionTestResult {
+  ok: boolean
+  category: ServiceCategory
+  /** 可读的成功/失败原因 */
+  detail: string
+  latencyMs: number
+  voiceId?: string
+  audioBytes?: number
+  mimeType?: string
+  model?: string
+  imageCount?: number
+  size?: string
+  text?: string
+  resourceId?: string
+  endpointVariant?: string
+}
+
+/** 内置音色目录条目 */
+export interface VoiceItem {
+  id: string
+  name: string
+  scene: string
+  languages: string
+  capabilities: string
+  tags: string
+  previewUrl: string
+}
+
+/** GET /api/voices?generation=3.0 返回 */
+export interface VoicesResponse {
+  generation: TtsGeneration
+  sourceUrl: string
+  voices: VoiceItem[]
+}
+
+/** POST /api/service-connections/:id/preview 返回 */
+export interface VoicePreviewResponse {
+  voiceId: string
+  mimeType: string
+  audioBase64: string
+  bytes: number
+}
+
+/* ------------------------------------------------------------------ */
 /* WebSocket 事件类型                                                  */
 /* ------------------------------------------------------------------ */
 

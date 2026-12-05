@@ -19,7 +19,16 @@ from starlette.exceptions import HTTPException
 from . import __version__
 from .config import get_config, reset_config
 from .graph.chat_graph import close_checkpointer, get_checkpointer
-from .routes import agent, exchange, health, library, pricing, providers, sessions
+from .routes import (
+    agent,
+    exchange,
+    health,
+    library,
+    pricing,
+    providers,
+    service_connections,
+    sessions,
+)
 from .store import providers as provider_store
 from .store import session_store
 from .ws import chat_ws
@@ -96,6 +105,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(health.router)
     app.include_router(providers.router)
+    app.include_router(service_connections.router)
     app.include_router(sessions.router)
     app.include_router(library.router)
     app.include_router(pricing.router)

@@ -8,6 +8,7 @@ import type {
   CharacterId,
   ApiProtocol,
   ConfigLimits,
+  ConnectionTestResult,
   CreateSessionPayload,
   ExchangeRatesResponse,
   ModelsResponse,
@@ -15,19 +16,37 @@ import type {
   PromptHistoryResponse,
   ProviderFormData,
   ProviderListResponse,
+  ServiceCategory,
+  ServiceConnectionFormData,
+  ServiceConnectionsResponse,
   Session,
   SessionSummary,
   ThinkingOptionsResponse,
+  TtsGeneration,
+  VoicePreviewResponse,
+  VoicesResponse,
 } from '@/types/api'
 
 const apiBase = ''
+
+/** 从错误响应体里取出可读原因（后端约定 {"error": ...} 或 FastAPI 的 {"detail": ...}） */
+function errorMessage(status: number, body: string): string {
+  try {
+    const parsed = JSON.parse(body) as { error?: unknown; detail?: unknown }
+    const reason = parsed.error ?? parsed.detail
+    if (typeof reason === 'string' && reason.trim()) return reason
+  } catch {
+    /* 非 JSON，退回原文 */
+  }
+  return body ? `请求失败: ${status} ${body}` : `请求失败: ${status}`
+}
 
 /** 通用 REST 请求（同源）：非 2xx 抛错，2xx 解析 JSON */
 export async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init)
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    throw new Error(`请求失败: ${res.status} ${body}`)
+    throw new Error(errorMessage(res.status, body))
   }
   return res.json() as Promise<T>
 }
@@ -246,6 +265,94 @@ export function fetchModelPricing(modelId: string): Promise<PricingResponse> {
 /** 获取汇率（各货币对 USD） */
 export function fetchExchangeRates(): Promise<ExchangeRatesResponse> {
   return request<ExchangeRatesResponse>('/api/exchange-rates')
+}
+
+/* --------------------------- 服务连接（四类） --------------------------- */
+
+/** 列出服务连接（可按类别过滤）；密钥打码 */
+export function listServiceConnections(
+  category?: ServiceCategory,
+): Promise<ServiceConnectionsResponse> {
+  const qs = category ? `?category=${encodeURIComponent(category)}` : ''
+  return request<ServiceConnectionsResponse>(`/api/service-connections${qs}`)
+}
+
+/** 新建服务连接 */
+export function createServiceConnection(
+  data: ServiceConnectionFormData,
+): Promise<ServiceConnectionsResponse> {
+  return request<ServiceConnectionsResponse>('/api/service-connections', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+}
+
+/** 更新服务连接（密钥/令牌留空表示不修改） */
+export function updateServiceConnection(
+  id: string,
+  data: Partial<ServiceConnectionFormData>,
+): Promise<ServiceConnectionsResponse> {
+  return request<ServiceConnectionsResponse>(`/api/service-connections/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+}
+
+/** 删除服务连接（默认连接不可删） */
+export function deleteServiceConnection(id: string): Promise<ServiceConnectionsResponse> {
+  return request<ServiceConnectionsResponse>(`/api/service-connections/${id}`, {
+    method: 'DELETE',
+  })
+}
+
+/** 设为该类别默认连接 */
+export function setDefaultServiceConnection(id: string): Promise<ServiceConnectionsResponse> {
+  return request<ServiceConnectionsResponse>(`/api/service-connections/default/${id}`, {
+    method: 'PUT',
+  })
+}
+
+/** 测试已保存连接的连通性 */
+export function testServiceConnection(
+  id: string,
+  body: { voiceId?: string } = {},
+): Promise<ConnectionTestResult> {
+  return request<ConnectionTestResult>(`/api/service-connections/${id}/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+/** 用表单里的临时凭证测试（尚未保存） */
+export function testServiceConnectionByCred(
+  data: ServiceConnectionFormData & { voiceId?: string },
+): Promise<ConnectionTestResult> {
+  return request<ConnectionTestResult>('/api/service-connections/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+}
+
+/** 获取内置音色目录（按代际） */
+export function listVoices(generation: TtsGeneration): Promise<VoicesResponse> {
+  return request<VoicesResponse>(`/api/voices?generation=${encodeURIComponent(generation)}`)
+}
+
+/** 用合成连接试听音色（返回整段音频 base64） */
+export function previewVoice(
+  connectionId: string,
+  voiceId: string,
+  text?: string,
+): Promise<VoicePreviewResponse> {
+  return request<VoicePreviewResponse>(`/api/service-connections/${connectionId}/preview`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ voiceId, ...(text ? { text } : {}) }),
+  })
 }
 
 /** 构造 WebSocket 地址 */
