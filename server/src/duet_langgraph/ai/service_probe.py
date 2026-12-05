@@ -81,6 +81,10 @@ async def _read_error(resp: httpx.Response) -> str:
 
 def _http_error(status: int, body: str) -> ServiceProbeError:
     hint = "（密钥无效或权限不足）" if status in (401, 403) else ""
+    if "InvalidEndpointOrModel" in body:
+        hint = "（模型 ID 不存在或未开通：请用控制台里的完整 ID，如 doubao-seedream-5-5-261028）"
+    elif "ModelNotOpen" in body:
+        hint = "（该模型未开通：请到方舟控制台「开通管理」开通对应模型）"
     body = body or "无响应体"
     return ServiceProbeError(f"上游返回 {status}{hint}：{body}")
 
@@ -448,7 +452,7 @@ async def test_image(record: dict[str, Any]) -> dict[str, Any]:
     _ensure_credential(record.get("apiKey", ""), "密钥")
     headers = {"Authorization": f"Bearer {record.get('apiKey', '')}"}
     body = {
-        "model": record.get("model") or "doubao-seedream-5-5",
+        "model": record.get("model") or "doubao-seedream-5-5-261028",
         "prompt": "一只坐在窗台上的橘猫，扁平插画风格",
         "size": "1K",
         "response_format": "url",

@@ -140,7 +140,7 @@ function resetForm(category: ServiceCategory) {
     form.resourceId = 'volc.seedasr.sauc.duration'
   } else {
     form.baseUrl = 'https://ark.cn-beijing.volces.com'
-    form.model = 'doubao-seedream-5-5'
+    form.model = 'doubao-seedream-5-5-261028'
   }
 }
 
@@ -898,9 +898,12 @@ function endpointVariantLabel(variant: AsrEndpointVariant | undefined): string {
             <input
               v-model="form.model"
               type="text"
-              :placeholder="activeCategory === 'image' ? 'doubao-seedream-5-5' : 'deepseek-v4-flash'"
+              :placeholder="activeCategory === 'image' ? 'doubao-seedream-5-5-261028' : 'deepseek-v4-flash'"
               class="w-full rounded-md border border-border-subtle bg-white px-2.5 py-1.5 text-sm text-text-main outline-none focus:border-accent"
             />
+            <p v-if="activeCategory === 'image'" class="text-[11px] text-text-muted">
+              必须填控制台里的完整模型 ID（带日期后缀）；只写 doubao-seedream-5-5 会报「模型不存在」。
+            </p>
           </div>
 
           <!-- 文字模型：上下文窗口与压缩比例 -->

@@ -47,7 +47,7 @@ DEFAULT_ASR_RESOURCE_ID = "volc.seedasr.sauc.duration"
 DEFAULT_ASR_ENDPOINT_VARIANT = "bigmodel_async"
 DEFAULT_ASR_BASE_URL = "wss://openspeech.bytedance.com"
 DEFAULT_IMAGE_BASE_URL = "https://ark.cn-beijing.volces.com"
-DEFAULT_IMAGE_MODEL = "doubao-seedream-5-5"
+DEFAULT_IMAGE_MODEL = "doubao-seedream-5-5-261028"
 
 TTS_GENERATIONS = ("3.0", "2.0")
 ASR_ENDPOINT_VARIANTS = ("bigmodel_async", "bigmodel", "bigmodel_nostream")

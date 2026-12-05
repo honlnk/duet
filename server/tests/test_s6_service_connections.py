@@ -143,7 +143,7 @@ def test_three_new_categories_crud_and_independent_defaults(tmp_path, monkeypatc
     ).json()
     image_item = next(c for c in image["connections"] if c["category"] == "image")
     assert image_item["baseUrl"] == "https://ark.cn-beijing.volces.com"
-    assert image_item["model"] == "doubao-seedream-5-5"
+    assert image_item["model"] == "doubao-seedream-5-5-261028"
 
     # 每类都有自己的默认；设某一类默认不影响别的类别
     assert image["defaults"] == {
